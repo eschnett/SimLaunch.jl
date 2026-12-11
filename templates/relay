@@ -1,0 +1,306 @@
+#!/bin/bash
+# relay: the site's end of a Globus relay. It runs nothing you have not seen
+# and confirmed. Version 2, from SimLaunch's templates/relay.
+#
+# A bundle arrives in $RELAY_ROOT/to-$RELAY_SITE/ as NAME.tar.gz beside
+# NAME.tar.gz.sha256, and unpacks to one directory NAME/ holding
+#   MANIFEST         what this is and why (shown, never run)
+#   RELAY            optional: the version of this script it needs
+#   prepare.sh       optional: runs on the login node first (copies, builds, checks)
+#   jobs.list        optional: the batch scripts to submit, in order, one a line:
+#                      LABEL SCRIPT [afterok:LABEL | afterany:LABEL]
+#   jobs/*.sbatch    without jobs.list: the batch scripts, submitted in name order
+#   after-submit.sh  optional: runs after the last sbatch, given the job IDs
+# and whatever those need (a code snapshot, inputs). A bundle with prepare.sh
+# need not have jobs.
+#
+#   relay list              bundles waiting, and the bundles unpacked
+#   relay submit NAME       check, unpack, show, ask, prepare, sbatch, after-submit
+#   relay status [NAME]     the jobs' state, into from-$RELAY_SITE/NAME/status.txt,
+#                           and the queue, into from-$RELAY_SITE/queue.txt
+#   relay cancel NAME       scancel a bundle's jobs, after asking
+#   relay version           this script's version
+#
+# A bundle is unpacked in $RELAY_ROOT/studies/NAME/. Its scripts and jobs see
+# RELAY_STUDY (that directory) and RELAY_RESULTS (from-$RELAY_SITE/NAME/, where
+# its logs go): what is written there comes back with a pull. A job's
+# Slurm output goes there too, unless its script names its own. Jobs are
+# charged to $RELAY_ACCOUNT, whatever their scripts say.
+
+set -euo pipefail
+shopt -s nullglob
+
+RELAY_VERSION=2
+RELAY_SITE="${RELAY_SITE:-@SITE@}"
+RELAY_ROOT="${RELAY_ROOT:-@ROOT@}"
+RELAY_ACCOUNT="${RELAY_ACCOUNT:-@ACCOUNT@}"
+RELAY_SHELL="${RELAY_SHELL:-bash -l}"   # runs a bundle's scripts: a login shell, so that `module` works
+IN="$RELAY_ROOT/to-$RELAY_SITE"
+OUT="$RELAY_ROOT/from-$RELAY_SITE"
+STUDIES="$RELAY_ROOT/studies"
+
+die() { echo "relay: $*" >&2; exit 1; }
+
+check_name() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
+        die "'$1' is not a bundle name (letters, digits, '.', '_', '-')"
+}
+
+confirm() {
+    local answer
+    read -r -p "$1 [y/N] " answer
+    [[ "$answer" == y || "$answer" == yes ]]
+}
+
+# Show a file for review; cat -v makes control characters visible, so a file
+# cannot hide text from you with terminal escapes.
+show() {
+    echo "===== ${1#"$STUDIES"/}"
+    cat -v -- "$1"
+    echo
+}
+
+# sha256 FILE: its checksum, with sha256sum or shasum
+sha256() {
+    if command -v sha256sum > /dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+# Every entry of the tarball must be a plain file or a directory under NAME/:
+# nothing absolute, no '..', no links, so unpacking cannot write elsewhere.
+check_tarball() {
+    local name="$1" tarball="$2" entry types
+    while IFS= read -r entry; do
+        case "$entry" in
+            "$name" | "$name"/*) ;;
+            *) die "$tarball: entry '$entry' is not under $name/" ;;
+        esac
+        case "/$entry/" in
+            */../*) die "$tarball: entry '$entry' contains '..'" ;;
+        esac
+    done < <(tar -tzf "$tarball")
+    types="$(tar -tvzf "$tarball" | cut -c1 | sort -u | tr -d '\n')"
+    [[ "$types" =~ ^[-d]+$ ]] ||
+        die "$tarball holds links or special files (types '$types');" \
+            "only plain files and directories are accepted"
+}
+
+job_ids() {  # the bundle's job IDs, comma-separated
+    cut -d' ' -f1 "$STUDIES/$1/.relay-jobs" | paste -sd, -
+}
+
+# The queue as the user's jobs stand now, for the laptop: its first line is
+# the time.
+write_queue() {
+    mkdir -p "$OUT"
+    {
+        echo "# $(date -u +%FT%TZ)"
+        squeue -h -u "$(id -un)" -o '%i %j %T %P %q' 2>/dev/null || true
+    } > "$OUT/queue.txt.tmp" && mv -f "$OUT/queue.txt.tmp" "$OUT/queue.txt"
+}
+
+list() {
+    local tarball name dir
+    echo "Waiting in to-$RELAY_SITE/:"
+    for tarball in "$IN"/*.tar.gz; do
+        name="$(basename "$tarball" .tar.gz)"
+        [[ -e "$STUDIES/$name" ]] || echo "  $name"
+    done
+    echo "Unpacked:"
+    for dir in "$STUDIES"/*/; do
+        name="$(basename "$dir")"
+        if [[ -f "$dir/.relay-jobs" ]]; then
+            echo "  $name: jobs $(job_ids "$name")"
+        else
+            echo "  $name: nothing submitted"
+        fi
+    done
+    return 0
+}
+
+# A script that jobs.list names: a plain file inside the bundle.
+check_script() {
+    local study="$1" script="$2"
+    case "/$script/" in
+        //* | */../*) die "jobs.list names '$script', which is not a path inside the bundle" ;;
+    esac
+    [[ -f "$study/$script" && ! -L "$study/$script" ]] || die "jobs.list names '$script', which the bundle does not hold"
+}
+
+submit() {
+    local name="$1"
+    check_name "$name"
+    local tarball="$IN/$name.tar.gz"
+    local study="$STUDIES/$name"
+    local results="$OUT/$name"
+
+    [[ -f "$tarball" ]] || die "there is no $tarball; has it been pushed?"
+    [[ -f "$tarball.sha256" ]] || die "there is no $tarball.sha256; push again"
+    [[ ! -e "$study" ]] ||
+        die "$study exists: this bundle was unpacked before" \
+            "(remove that directory to run it again)"
+
+    grep -Eq "^[0-9a-f]{64}  $name\.tar\.gz\$" "$tarball.sha256" ||
+        die "$tarball.sha256 is not a checksum of $name.tar.gz"
+    [[ "$(sha256 "$tarball")" == "$(cut -d' ' -f1 "$tarball.sha256")" ]] ||
+        die "$name.tar.gz does not match its checksum: the transfer is" \
+            "incomplete or the bundle changed; push again"
+    check_tarball "$name" "$tarball"
+
+    mkdir -p "$STUDIES"
+    local tmp
+    tmp="$(mktemp -d "$STUDIES/.unpack.XXXXXX")"
+    tar -xzf "$tarball" -C "$tmp" --no-same-owner
+    [[ -d "$tmp/$name" ]] || { rm -rf "$tmp"; die "$tarball has no directory $name/"; }
+    mv "$tmp/$name" "$study"
+    rmdir "$tmp"
+
+    if [[ -f "$study/RELAY" ]]; then
+        local need
+        need="$(tr -d '[:space:]' < "$study/RELAY")"
+        if ! [[ "$need" =~ ^[0-9]+$ ]] || (( need > RELAY_VERSION )); then
+            rm -rf "$study"
+            die "$name needs version $need of this script, and this is version $RELAY_VERSION:" \
+                "install the newer one (it comes as to-$RELAY_SITE/relay)"
+        fi
+    fi
+
+    # the jobs: jobs.list's, in its order, or jobs/*.sbatch in name order
+    local labels=() scripts=() deps=() label script dep rest
+    if [[ -f "$study/jobs.list" ]]; then
+        while read -r label script dep rest; do
+            [[ -z "$label" || "$label" == \#* ]] && continue
+            [[ -z "${rest:-}" ]] || { rm -rf "$study"; die "jobs.list: too many words in the line of $label"; }
+            ( check_script "$study" "$script" ) || { rm -rf "$study"; exit 1; }
+            if [[ -n "${dep:-}" ]]; then
+                [[ "$dep" =~ ^after(ok|any):[A-Za-z0-9_.-]+$ ]] ||
+                    { rm -rf "$study"; die "jobs.list: '$dep' is not afterok:LABEL or afterany:LABEL"; }
+            fi
+            labels+=("$label"); scripts+=("$script"); deps+=("${dep:-}")
+        done < "$study/jobs.list"
+    else
+        for script in "$study"/jobs/*.sbatch; do
+            labels+=("$(basename "$script" .sbatch)"); scripts+=("jobs/$(basename "$script")"); deps+=("")
+        done
+    fi
+    if (( ${#scripts[@]} == 0 )) && [[ ! -f "$study/prepare.sh" ]]; then
+        rm -rf "$study"
+        die "$name has neither jobs nor a prepare.sh"
+    fi
+
+    local file shown=()
+    for file in MANIFEST prepare.sh jobs.list "${scripts[@]+"${scripts[@]}"}" after-submit.sh; do
+        [[ -f "$study/$file" ]] || continue
+        case " ${shown[*]+"${shown[*]}"} " in *" $file "*) continue ;; esac
+        shown+=("$file")
+        show "$study/$file"
+    done
+    echo "Unpacked in $study"
+    echo "Results go to $results; jobs are charged to $RELAY_ACCOUNT."
+    if ! confirm "Run ${name}'s prepare.sh (if any) and submit ${#scripts[@]} job(s)?"; then
+        rm -rf "$study"
+        echo "Nothing was run, and the unpacked copy is removed."
+        return 0
+    fi
+
+    mkdir -p "$results"
+    if [[ -f "$study/prepare.sh" ]]; then
+        echo "relay: running prepare.sh (log: $results/prepare.log)"
+        if ! (cd "$study" && RELAY_STUDY="$study" RELAY_RESULTS="$results" \
+                $RELAY_SHELL ./prepare.sh) 2>&1 | tee "$results/prepare.log"; then
+            write_queue
+            die "prepare.sh failed; nothing was submitted (log: $results/prepare.log;" \
+                "remove $study to submit again)"
+        fi
+    fi
+
+    local i j id ids=() opts
+    for i in "${!scripts[@]}"; do
+        script="${scripts[$i]}"
+        opts=(--parsable --account="$RELAY_ACCOUNT"
+              --export="ALL,RELAY_STUDY=$study,RELAY_RESULTS=$results")
+        grep -Eq '^#SBATCH[[:space:]]+(--output|-o)' "$study/$script" ||
+            opts+=(--output="$results/%x-%j.out")
+        if [[ -n "${deps[$i]}" ]]; then
+            id=
+            for j in "${!labels[@]}"; do
+                if (( j < i )) && [[ "${labels[$j]}" == "${deps[$i]#*:}" ]]; then id="${ids[$j]}"; fi
+            done
+            [[ -n "$id" ]] || die "jobs.list: ${labels[$i]} waits for ${deps[$i]#*:}, which comes" \
+                                  "later or not at all; what was submitted before is in $study/.relay-jobs"
+            opts+=(--dependency="${deps[$i]%%:*}:$id")
+        fi
+        if ! id="$(cd "$study" && sbatch "${opts[@]}" "$script")"; then
+            write_queue
+            die "sbatch refused $script;" \
+                "what was submitted before it is in $study/.relay-jobs"
+        fi
+        id="${id%%;*}"  # --parsable prints "id;cluster" on a federation
+        ids+=("$id")
+        echo "$id $script" >> "$study/.relay-jobs"
+        echo "relay: ${labels[$i]} ($script) is job $id"
+    done
+    {
+        echo "bundle    $name"
+        echo "sha256    $(cut -d' ' -f1 "$tarball.sha256")"
+        echo "submitted $(date -u +%FT%TZ) on $(hostname)"
+        echo "relay     $RELAY_VERSION"
+        if [[ -f "$study/.relay-jobs" ]]; then cat "$study/.relay-jobs"; fi
+    } > "$results/submitted.txt"
+    if [[ -f "$study/after-submit.sh" ]]; then
+        echo "relay: running after-submit.sh (log: $results/after-submit.log)"
+        (cd "$study" && RELAY_STUDY="$study" RELAY_RESULTS="$results" \
+            $RELAY_SHELL ./after-submit.sh "${ids[@]+"${ids[@]}"}") 2>&1 | tee "$results/after-submit.log" ||
+            echo "relay: after-submit.sh failed; the jobs are submitted all the same" >&2
+    fi
+    write_queue
+    echo "relay: recorded in $results/submitted.txt"
+}
+
+status() {
+    local names=() name
+    write_queue
+    if (( $# )); then
+        check_name "$1"
+        [[ -f "$STUDIES/$1/.relay-jobs" ]] || die "bundle $1 has no jobs"
+        names=("$1")
+    else
+        for name in "$STUDIES"/*/.relay-jobs; do
+            names+=("$(basename "$(dirname "$name")")")
+        done
+        (( ${#names[@]} )) || { echo "No bundle has jobs; the queue is in $OUT/queue.txt."; return 0; }
+    fi
+    for name in "${names[@]}"; do
+        mkdir -p "$OUT/$name"
+        {
+            echo "== $name, $(date -u +%FT%TZ)"
+            sacct -X -j "$(job_ids "$name")" \
+                --format=JobID,JobName%24,State,ExitCode,Elapsed,NNodes,Start,End 2>&1
+        } | tee "$OUT/$name/status.txt"
+    done
+    echo "The queue is in $OUT/queue.txt."
+}
+
+cancel() {
+    local name="$1"
+    check_name "$name"
+    [[ -f "$STUDIES/$name/.relay-jobs" ]] || die "bundle $name has no jobs"
+    local ids
+    ids="$(job_ids "$name")"
+    squeue -j "$ids" 2>&1 || true
+    confirm "Cancel ${name}'s jobs $ids?" || { echo "Nothing cancelled."; return 0; }
+    scancel ${ids//,/ }
+    echo "relay: cancelled $ids"
+    write_queue
+}
+
+case "${1:-}" in
+    list) list ;;
+    submit) submit "${2:?usage: relay submit NAME}" ;;
+    status) status "${@:2}" ;;
+    cancel) cancel "${2:?usage: relay cancel NAME}" ;;
+    version) echo "relay $RELAY_VERSION" ;;
+    *)
+        sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+        exit 2
+        ;;
+esac

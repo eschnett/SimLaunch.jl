@@ -24,6 +24,7 @@ PROJECT=/home/user/studies/toy/src/Toy
 TOOLS=/home/user/studies/toy/tools
 DEPOT=/home/user/studies/toy/depot-granite      # the study's compiled caches, for this architecture
 SCRATCH=/scratch/user/studies/toy
+REPORT=        # a relay site's report tree, which comes back with every pull; empty: none
 JULIA="$HOME"/.juliaup/bin/julia
 USE_SLURM=1
 TIME_LIMIT=10800        # seconds; empty: none
@@ -56,6 +57,27 @@ node_list() {
 
 sw_now() {
     date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
+# report_run RUN-INDEX: on a relay site, copy the run's small files into the
+# report tree, which comes back to the laptop with every pull. Nothing
+# elsewhere.
+report_run() {
+    local dir to f
+    if [ -z "$REPORT" ]; then return 0; fi
+    dir=$(run_dir "$1")
+    to=$REPORT/$SPEC-${LABELS[$1]}
+    mkdir -p "$to" 2>/dev/null || return 0
+    for f in simwatch.toml diskusage.toml .simlaunch-job .simlaunch-jobs; do
+        if [ -f "$dir/$f" ]; then cp -f "$dir/$f" "$to/$f.tmp.$$" 2>/dev/null && mv -f "$to/$f.tmp.$$" "$to/$f"; fi
+    done
+    return 0
+}
+
+# list_files DIR: its files, one a line: the size in bytes and the path inside DIR.
+list_files() {
+    (cd "$1" && find . -type f ! -name '*.tmp.*' | sed 's|^\./||' | sort |
+        while IFS= read -r p; do printf '%s %s\n' "$(wc -c < "$p" | tr -d ' ')" "$p"; done)
 }
 
 # usage_kb RUN-INDEX: what the run's ended jobs hold, in KiB, as far as it was measured.
@@ -117,6 +139,7 @@ sw_write() {
         fi
     fi
     mv -f "$tmp" "$f"
+    report_run "$i"
     return 0
 }
 
@@ -203,7 +226,7 @@ sw_cancel() {
     msg=$(printf '%s' "$2" | tr -d '"\\|&\n')
     tmp=$f.tmp.$$.$RANDOM
     sed -e 's/^status = .*/status = "cancelled"/' -e "s/^updated = .*/updated = $(sw_now)/" \
-        -e "s|^message = .*|message = \"$msg\"|" "$f" > "$tmp" && mv -f "$tmp" "$f" && echo "${LABELS[$1]}"
+        -e "s|^message = .*|message = \"$msg\"|" "$f" > "$tmp" && mv -f "$tmp" "$f" && report_run "$1" && echo "${LABELS[$1]}"
 }
 
 # sw_cluster: the line that names this Slurm, for a site where one file system
@@ -248,6 +271,7 @@ sw_queued() {
             if [ -n "$prev" ]; then echo "previous_job_ids = [$prev]"; fi
         fi
     } > "$tmp" && mv -f "$tmp" "$f"
+    report_run "$i"
 }
 
 # job_dirs RUN-INDEX: the run's job directories, oldest first.
@@ -290,6 +314,11 @@ record_usage() {
     if grep -qxF "dir = \"$name\"" "$f" 2>/dev/null; then return 0; fi
     if [ -d "$2/ck" ]; then ck=$(du_kb "$2/ck"); fi
     printf '[[job]]\ndir = "%s"\nkb = %s\ncheckpoints_kb = %s\n\n' "$name" "$(du_kb "$2")" "$ck" >> "$f"
+    # on a relay site, the list of the job's files: what `simlaunch fetch` can ask Globus for
+    if [ -n "$REPORT" ] && mkdir -p "$REPORT/$SPEC-${LABELS[$1]}" 2>/dev/null; then
+        list_files "$2" > "$REPORT/$SPEC-${LABELS[$1]}/files-$name.txt"
+    fi
+    report_run "$1"
 }
 
 # seal_earlier RUN-INDEX: what the run's earlier jobs wrote is read-only and
@@ -339,6 +368,9 @@ job_record() {
     if [ -n "${SLURM_JOB_PARTITION:-}" ]; then echo "partition = \"$SLURM_JOB_PARTITION\""; fi
     if [ "$GPUS" -gt 0 ]; then
         g=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | sort -u | paste -sd, - | tr -d '"\\')
+        if [ -z "$g" ]; then
+            g=$(rocm-smi --showproductname 2>/dev/null | sed -n 's/.*Card Series:[[:space:]]*//p' | sort -u | paste -sd, - | tr -d '"\\')
+        fi
         if [ -n "$g" ]; then echo "gpu = \"$g\""; fi
     fi
 }
@@ -490,6 +522,7 @@ finish() {
                 echo "$JOBID done $rc" > "$dir/.simlaunch-job"
             fi
         fi
+        report_run "$i"
         if [ -d "${JOBDIRS[$i]:-}" ]; then
             echo
             echo "=== output of ${LABELS[$i]} (${JOBDIRS[$i]}/output.log) ==="

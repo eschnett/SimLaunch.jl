@@ -71,16 +71,21 @@ function status(studies; site = nothing, io::IO = stdout)
     rows = NamedTuple[]
     for study in studies, s in study_sites(study; site)
         check_connection(s)
+        s = relay_view(s)                            # a relay site: its report tree, as the last pull brought it
         known = Set(first.(queued_jobs(s)))
+        when, _ = s.mirror ? relay_queue(s) : (nothing, nothing)
+        s.mirror && relay_age(s, io)
         for (run, text) in run_files(s, study, "simwatch.toml")
             t = try TOML.parse(text) catch; Dict{String,Any}("status" => "unreadable") end
             state = get(t, "status", "?")
             job = string(get(get(t, "slurm", Dict{String,Any}()), "job_id", ""))
-            s.slurm && state in ("queued", "running") && !isempty(job) && job ∉ known && (state = "lost")
+            # through a relay, a run is lost only if the queue came back after the run's last word
+            lost = s.mirror ? relay_lost(when, Dict(queued_jobs(s)), job, utc_time(string(get(t, "updated", "")))) : job ∉ known
+            s.slurm && state in ("queued", "running") && !isempty(job) && lost && (state = "lost")
             push!(rows, (; study, site = s.name, run, status = state, job, updated = string(get(t, "updated", "")),
                          message = get(t, "message", "")))
         end
-        println(io, "live: simwatch ", islocal(s) ? study_scratch(s, study) : "$(s.host):$(study_scratch(s, study))")
+        println(io, "live: simwatch ", islocal(s) || s.mirror ? study_scratch(s, study) : "$(s.host):$(study_scratch(s, study))")
     end
     if isempty(rows)
         println(io, "no runs")
@@ -108,8 +113,18 @@ function fetch(study::AbstractString; site = nothing, runs = String[], with_chec
     to === nothing && !isdir(project_home(snap)) &&
         fail("the project of study $study was at $(project_home(snap)), which is gone; give --to <directory>")
     occursin(r"^\d+[KMG]?$", max_size) || fail("--max-size is a number and K, M or G: $(repr(max_size))")
+    # through a relay: what the ended jobs listed, by a Globus transfer of named files
+    if site !== nothing && isrelay(load_site(site))
+        s = load_site(site)
+        check_connection(s)
+        return [relay_fetch(study, s, root; runs, with_checkpoints, max_size, io)]
+    end
     # every site is asked first, so that a name no site has stops before anything is copied
-    chosen = map(study_sites(study; site)) do s
+    all_sites = study_sites(study; site)
+    for s in filter(isrelay, all_sites)
+        println(io, "$(s.name) is reached through a relay: `simlaunch fetch $study --site $(s.name)` fetches from it")
+    end
+    chosen = map(filter(s -> !isrelay(s), all_sites)) do s
         check_connection(s)
         isempty(runs) && return s => String[]
         found, missing = chosen_runs(s, study, runs)
@@ -180,9 +195,12 @@ function usage(study::AbstractString; site = nothing, measure::Bool = false, io:
     rows = NamedTuple[]
     for s in study_sites(study; site)
         check_connection(s)
+        isrelay(s) && measure && fail("site $(s.name) is reached through a relay: `--measure` cannot walk its directories")
+        s = relay_view(s)                            # a relay site: what its ended jobs recorded, as the last pull brought it
         scratch = study_scratch(s, study)
         recorded = Dict(run => usage_entries(text) for (run, text) in run_files(s, study, "diskusage.toml"))
-        listing = readsite(s, "cd $(q(scratch)) 2>/dev/null || exit 0; for d in */; do d=\${d%/}; " *
+        listing = s.mirror ? join(["$run/$(e.dir)" for (run, es) in recorded for e in es], "\n") :
+                  readsite(s, "cd $(q(scratch)) 2>/dev/null || exit 0; for d in */; do d=\${d%/}; " *
                               "for j in \"\$d\"/[0-9][0-9][0-9]-* \"\$d\"/mutable; do [ -d \"\$j\" ] && echo \"\$j\"; done; done; true")
         for path in split(listing, '\n'; keepempty = false)
             run, dir = split(path, '/')
@@ -334,12 +352,13 @@ function cancel(study::AbstractString, spec::AbstractString; site::AbstractStrin
     s = load_site(site)
     # only the spec's name: a run the site cannot take must not keep its jobs from being cancelled
     name = checkname("the spec's name", get(load_spec(spec), "name", nothing))
+    text = isempty(strip(message)) ? "cancelled with simlaunch cancel" : replace(strip(message), r"\s+" => " ")
+    isrelay(s) && (relay_cancel(study, name, s, text; io); return String[])
     check_connection(s)
     stamped = "[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]"
     scripts = "$(q(joinpath(study_code(s, study), "jobs")))/$(q(name))-$stamped.sh"
     isempty(strip(readsite(s, "ls $scripts 2>/dev/null; true"))) &&
         fail("no job of spec $(name) has been submitted on $(s.name)")
-    text = isempty(strip(message)) ? "cancelled with simlaunch cancel" : replace(strip(message), r"\s+" => " ")
     # Every batch script of the spec marks its runs: a job submitted with `--run` holds only some of them, and
     # the newest script need not hold the runs of an older job that is still queued. A script from before
     # `simlaunch cancel` existed cannot mark its runs.
@@ -383,6 +402,7 @@ function wait_spec(study::AbstractString, spec::AbstractString; site::AbstractSt
     s = load_site(site)
     job = only(load_jobs(study, s, [spec]; only_runs))
     check_connection(s)
+    s = relay_view(s)                                # a relay site: its report tree, as the pulls bring it
     scratch = study_scratch(s, study)
     runs = ["$(job.name)-$(r.label)" for r in job.runs]
     function states()
@@ -421,7 +441,11 @@ function wait_spec(study::AbstractString, spec::AbstractString; site::AbstractSt
         why = st.status in ("queued", "running") ? "its job has ended without saying so" :
               st.status == "stopped" ? "no job is left to continue it; `simlaunch resubmit` submits one" : st.message
         println(io, "\n$(st.run) has not finished ($(st.status)): $why")
-        tail = readsite(s, "cd $(q(joinpath(scratch, st.run))) 2>/dev/null || exit 0; " *
+        # through a relay, the job's log, which ends with the run's output
+        tail = s.mirror ? readsite(s, "cd $(q(joinpath(scratch, st.run))) 2>/dev/null || exit 0; " *
+                                      "id=\$(cut -d' ' -f1 .simlaunch-job 2>/dev/null); echo \"--- the end of its job's log ---\"; " *
+                                      "tail -n 30 ../logs/$(job.name)-\$id.out 2>/dev/null; true") :
+               readsite(s, "cd $(q(joinpath(scratch, st.run))) 2>/dev/null || exit 0; " *
                            "d=\$(ls -d [0-9][0-9][0-9]-* mutable 2>/dev/null | tail -n 1); " *
                            "if [ -s \"\$d/output.log\" ]; then echo \"--- the end of \$d/output.log ---\"; tail -n 20 \"\$d/output.log\"; " *
                            "else id=\$(cut -d' ' -f1 .simlaunch-job 2>/dev/null); echo \"--- the run wrote nothing; the start of its job's log ---\"; " *

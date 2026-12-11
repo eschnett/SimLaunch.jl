@@ -550,12 +550,47 @@ end
             write(joinpath(sites, "mine.toml"), "base = \"nowhere\"\n")
             @test_throws "no profile for its base" load_site("mine")
             write(joinpath(sites, "mine.toml"), "base = \"mine\"\n")
-            @test_throws "no profile for its base" load_site("mine")
+            @test_throws "this copy of SimLaunch ($(SimLaunch.VERSION_STRING)) does not have it" load_site("mine")
             rm(joinpath(sites, "mine.toml"))
             @test_throws "no profile for site" load_site("mine")
             # the package's profile of a public cluster leaves the account and the directories to the user
             withenv("SIMLAUNCH_SITES" => mkpath(joinpath(root, "nosites"))) do
-                @test SimLaunch.known_sites() == ["fir", "local", "nibi", "trillium", "trillium-gpu"]
+                @test SimLaunch.known_sites() == ["fir", "frontier", "local", "nibi", "trillium", "trillium-gpu"]
+                why = try load_site("frontier"); "" catch err; err.msg end
+                @test occursin("`connect.relay`", why) && occursin("`connect.remote`", why) && occursin("`slurm.account`", why)
+                write(joinpath(root, "nosites", "frontier.toml"), """
+                      base = "frontier"
+                      [connect]
+                      relay = "~/frontier-relay"
+                      remote = "/lustre/orion/abc123/scratch/user/relay"
+                      [paths]
+                      code = "/lustre/orion/abc123/scratch/user/simlaunch/studies"
+                      scratch = "/lustre/orion/abc123/scratch/user/simlaunch/output"
+                      [slurm]
+                      account = "abc123"
+                      """)
+                frontier = load_site("frontier")
+                @test SimLaunch.isrelay(frontier) && frontier.relay.root == joinpath(homedir(), "frontier-relay")
+                @test frontier.relay.to == "to-frontier" && frontier.login_arch == "zen3" && frontier.archs["zen3"] == "znver3"
+                @test [qu.name for qu in only(frontier.types).queues] == ["debug", "batch", "extended"]
+                gpuspec(t, extra = "") = resolve(TOML.parse("name = \"g\"\nenv = \"test+amdgpu\"\nresources = { gpus = 1 }\ntime = \"$t\"\n$extra[[run]]\nlabel = \"a\"\ncmd = \"x.jl\"\n"),
+                                                 frontier; study = "toy", project = "Toy")
+                j = gpuspec("1:30:00")
+                @test j.queue.name == "debug" && j.queue.partition == "batch" && j.cores == 7 && only(j.runs).threads == 7
+                script = generate(j)
+                @test occursin("#SBATCH --account=abc123\n#SBATCH --partition=batch\n#SBATCH --qos=debug\n#SBATCH --nodes=1\n#SBATCH --ntasks=1\n#SBATCH --time", script)
+                @test occursin("srun --nodes=1 --ntasks=1 --cpus-per-task=7 --gpus-per-task=1 --gpu-bind=closest ", script)
+                @test occursin("module load rocm/7.0.2", script) && occursin("export JULIA_CPU_TARGET=znver3", script)
+                @test occursin("REPORT=/lustre/orion/abc123/scratch/user/relay/from-frontier/simlaunch/toy ", script)
+                @test gpuspec("1:30:00", "queue = \"batch\"\n").queue.qos === nothing
+                @test gpuspec("12:00:00").queue.name == "extended"
+                @test_throws "MPI ranks there are not set up" resolve(TOML.parse("name = \"g\"\nresources = { gpus = 1 }\ntime = \"1:00\"\n[[run]]\nlabel = \"a\"\ncmd = \"x.jl\"\nranks = 2\nmpi = \"x\"\n"),
+                                                                      frontier; study = "toy", project = "Toy")
+                # a relay site compiles on its login node only
+                write(joinpath(root, "nosites", "frontier.toml"), read(joinpath(root, "nosites", "frontier.toml"), String) *
+                      "[[slurm.nodes]]\nname = \"other\"\ncores = 8\narch = \"zen4\"\nqueues = [{ partition = \"x\" }]\n[arch]\nzen4 = \"znver4\"\n")
+                @test_throws "compiles on its login node only" load_site("frontier")
+                @test_throws "cannot run commands there" SimLaunch.readsite(frontier, "true")
                 @test load_site("local").mpi_default == "mpiabi"
                 why = try load_site("trillium"); "" catch err; err.msg end
                 @test occursin("leaves these to you: `paths.code`", why) && occursin("`slurm.account` (your Slurm account", why)
@@ -1455,6 +1490,214 @@ end
             @test !check_restart("toy", bad; site = "local", poll = 0.3, io = out)
             @test occursin("FAILED: the comparison", String(take!(out)))
             @test_throws "needs `compare`" check_restart("toy", spec(replace(ckpt, "compare = \"examples/compare.jl\"" => "")); site = "local", io = devnull)
+        end
+
+        @testset "a site reached through a relay" begin
+            # the relay's two ends, and the site's directories, all on this machine
+            here, there = joinpath(root, "relay-here"), joinpath(root, "relay-there")
+            mkpath(here)
+            write(joinpath(sites, "relaysite.toml"), """
+                  name = "relaysite"
+                  [connect]
+                  relay = "$here"
+                  remote = "$there"
+                  hint = "push it"
+                  [paths]
+                  code = "$(joinpath(root, "rsite", "code"))"
+                  scratch = "$(joinpath(root, "rsite", "output"))"
+                  [slurm]
+                  account = "proj"
+                  [[slurm.nodes]]                  # whole nodes: a run takes its GPUs with the launch command
+                  name = "gpu"
+                  gpus = { request = "", cores = 2, request_cores = false, max = 2, launch = "env TOY_GPUS=%d TOY_CORES=%c" }
+                  arch = "cpu"
+                  queues = [{ partition = "batch", qos = "debug", max_time = "1:00:00", one_at_a_time = true, chain = false },
+                            { partition = "batch", max_time = "1:00:00" }]
+                  [arch]
+                  cpu = "native"
+                  [julia]
+                  bin = "$(joinpath(Sys.BINDIR, "julia"))"
+                  depot = "$(joinpath(root, "depot"))"
+                  registry_update = false
+                  login_arch = "cpu"
+                  """)
+            rsite = load_site("relaysite")
+            @test SimLaunch.isrelay(rsite) && !SimLaunch.islocal(rsite) && rsite.relay.from == "from-relaysite"
+            @test [qu.name for qu in rsite.types[1].queues] == ["debug", "batch"]
+            # Globus and the user, by hand: a push, a pull, and the driver on the site, its question answered
+            push() = run(`rsync -a $(joinpath(here, "to-relaysite") * "/") $(mkpath(joinpath(there, "to-relaysite")) * "/")`)
+            pull() = run(`rsync -a $(mkpath(joinpath(there, "from-relaysite")) * "/") $(joinpath(here, "from-relaysite") * "/")`)
+            function relay(args...; answer = "y\n")
+                out = IOBuffer()
+                ok = success(pipeline(addenv(`bash $(joinpath(there, "to-relaysite", "relay")) $args`, "RELAY_SHELL" => "bash");
+                                      stdin = IOBuffer(answer), stdout = out, stderr = out))
+                return ok, String(take!(out))
+            end
+            bundles() = sort!([chopsuffix(f, ".tar.gz") for f in readdir(joinpath(here, "to-relaysite")) if endswith(f, ".tar.gz")])
+            snapshot(toy; study = "rtoy")
+            f = spec("""
+                     name = "gpu"
+                     [site.relaysite]
+                     time = "0:10:00"
+                     resources = { gpus = 1 }
+                     env = "dates"
+                     [[run]]
+                     label = "n4"
+                     cmd = "examples/hello.jl n=4"
+                     vars = { TOYVAR = "relayed" }
+                     [[run]]
+                     label = "n6"
+                     cmd = "examples/hello.jl n=6"
+                     """)
+            script = sprint(io -> submit("rtoy", f; site = "relaysite", dry_run = true, io))
+            @test occursin("#SBATCH --partition=batch\n#SBATCH --qos=debug\n", script) && !occursin("--gpus", script)
+            @test occursin("env TOY_GPUS=1 TOY_CORES=2 ", script)
+            @test occursin("--output=$there/from-relaysite/simlaunch/rtoy/logs/gpu-%j.out", script)
+
+            # prepare: a bundle, and nothing on the site until it has run there
+            out = IOBuffer()
+            prepare("rtoy"; site = "relaysite", specs = [f], io = out)
+            text = String(take!(out))
+            b1 = only(bundles())
+            @test startswith(b1, "rtoy-prepare-") && occursin("relay submit $b1", text) && occursin("relay driver, version 2", text)
+            @test isfile(joinpath(here, "to-relaysite", b1 * ".tar.gz.sha256"))
+            driver = read(joinpath(here, "to-relaysite", "relay"), String)
+            @test occursin("RELAY_ROOT=\"\${RELAY_ROOT:-$there}\"", driver) && occursin("RELAY_ACCOUNT=\"\${RELAY_ACCOUNT:-proj}\"", driver)
+            @test !ispath(study_code(rsite, "rtoy"))
+            text = sprint(io -> status(["rtoy"]; site = "relaysite", io))
+            @test occursin("bundle $b1 waits to be pushed", text)
+            @test occursin("live: simwatch $(joinpath(here, "from-relaysite", "simlaunch", "rtoy"))\n", text)
+            push()
+            ok, log = relay("submit", b1; answer = "n\n")                       # declined: nothing runs
+            @test ok && occursin("Nothing was run", log) && !ispath(study_code(rsite, "rtoy"))
+            ok, log = relay("submit", b1)
+            @test ok && occursin("study rtoy is prepared on relaysite", log)
+            @test isfile(joinpath(study_code(rsite, "rtoy"), "snapshot.toml"))
+            pull()
+            prepare("rtoy"; site = "relaysite", specs = [f], io = out)        # what came back answers it: no new bundle
+            @test occursin("study rtoy is prepared on relaysite, as the last pull shows", String(take!(out)))
+            @test bundles() == [b1]
+            @test isfile(SimLaunch.manifest_copy("rtoy", "relaysite", "envs/default-dates"))
+
+            # submit: one bundle, which prepares what is not prepared, submits and marks the runs queued
+            b2 = submit("rtoy", f; site = "relaysite", io = devnull)
+            @test startswith(b2, "rtoy-gpu-") && Set(bundles()) == Set([b1, b2])
+            listing = read(`tar -tzf $(joinpath(here, "to-relaysite", b2 * ".tar.gz"))`, String)
+            @test all(p -> occursin("$b2/$p\n", listing), ["RELAY", "MANIFEST", "prepare.sh", "jobs.list", "after-submit.sh", "study.cksum"])
+            push()
+            ok, log = relay("submit", b2)
+            @test ok && occursin("study rtoy is prepared on relaysite already", log)
+            ids = [split(l)[1] for l in readlines(joinpath(there, "from-relaysite", b2, "submitted.txt")) if occursin(" batch/", l)]
+            @test length(ids) == 1
+            id = ids[1]
+            n4, n6 = wait_for(study_scratch(rsite, "rtoy"), ["gpu-n4", "gpu-n6"])
+            @test n4["status"] == "finished" && n6["status"] == "finished"
+            t0 = time()
+            while success(`kill -0 $(strip(read(joinpath(ENV["FAKESLURM"], "$id.pid"), String)))`) && time() - t0 < 60; sleep(0.3); end
+            # before the pull, the laptop knows only that the runs were queued
+            ok, log = relay("status")
+            @test ok && occursin("$id rtoy-gpu", log)
+            pull()
+            rows = status(["rtoy"]; site = "relaysite", io = devnull)
+            @test sort([r.run for r in rows]) == ["gpu-n4", "gpu-n6"] && all(r -> r.status == "finished", rows)
+            @test wait_spec("rtoy", f; site = "relaysite", once = true, io = devnull) === true
+            # the report tree holds the small files, the output stays on the site
+            rt = joinpath(here, "from-relaysite", "simlaunch", "rtoy")
+            @test isfile(joinpath(rt, "gpu-n4", "simwatch.toml")) && isfile(joinpath(rt, "logs", "gpu-$id.out"))
+            @test !ispath(joinpath(rt, "gpu-n4", "001-$id"))
+            listed = read(joinpath(rt, "gpu-n4", "files-001-$id.txt"), String)
+            @test occursin(r"^\d+ result.csv$"m, listed) && occursin(r"^\d+ output.log$"m, listed)
+            @test only(r for r in usage("rtoy"; site = "relaysite", io = devnull) if r.run == "gpu-n4").kb isa Integer
+            @test_throws "--measure" usage("rtoy"; site = "relaysite", measure = true, io = devnull)
+
+            # fetch: a transfer list of the files the jobs listed, then the files moved into place
+            data = joinpath(root, "rdata")
+            fetch("rtoy"; site = "relaysite", to = data, io = out)
+            m = match(r"next: frontier-relay fetch (\S+)", String(take!(out)))
+            @test m !== nothing
+            for l in readlines(m[1])                                         # Globus, by hand
+                startswith(l, "#") && continue
+                src, dst = Base.shell_split(l)
+                cp(src, mkpath(dirname(dst)) * "/" * basename(dst))
+            end
+            fetch("rtoy"; site = "relaysite", to = data, io = out)
+            @test occursin("nothing is missing", String(take!(out)))
+            got = joinpath(data, "relaysite", "gpu-n4", "001-$id")
+            @test read(joinpath(got, "result.csv"), String) == "n,answer\n4,9\n" && !iswritable(joinpath(got, "result.csv"))
+            @test occursin("var = relayed", read(joinpath(got, "output.log"), String))
+            @test isfile(joinpath(data, "relaysite", "logs", "gpu-$id.out")) && isfile(joinpath(data, "relaysite", "snapshot.toml"))
+            @test isfile(joinpath(data, "relaysite", "manifests", "envs--default-dates.toml"))
+            @test !ispath(joinpath(here, "fetched", "rtoy"))
+            fetch("rtoy"; site = "relaysite", to = joinpath(root, "rdata2"), max_size = "1", io = out)
+            @test occursin(r"\d+ files above 1 stay on the site", String(take!(out)))
+
+            # a check that refuses on the site: the debug queue holds another job, and nothing is submitted
+            sleeper = joinpath(root, "sleeper.sh")
+            write(sleeper, "#!/bin/bash\n#SBATCH --partition=batch\n#SBATCH --qos=debug\n#SBATCH --job-name=other\nsleep 60\n")
+            other = strip(read(`sbatch $sleeper`, String))
+            b3 = submit("rtoy", f; site = "relaysite", io = devnull)
+            push()
+            ok, log = relay("submit", b3)
+            @test !ok && occursin("queue debug takes one job at a time and holds job $other", log)
+            @test !isfile(joinpath(there, "studies", b3, ".relay-jobs"))
+            # once the queue has come back, the laptop chooses the next queue itself
+            relay("status")
+            pull()
+            @test SimLaunch.relay_busy(rsite) == Set(["debug"])
+            sleep(1.1)
+            text = sprint(io -> submit("rtoy", f; site = "relaysite", io))
+            @test occursin("queue: batch\n", text)
+            run(`scancel $other`)
+
+            # a chain: jobs.list submits each job after the one before
+            sleep(1.1)
+            SimLaunch.make_bundle(rsite, "rtoy-chain"; io = devnull) do dir
+                mkpath(joinpath(dir, "batch"))
+                write(joinpath(dir, "batch", "x.sh"), "#!/bin/bash\n#SBATCH --job-name=x\n#SBATCH --output=$root/x-%j.out\necho x\n")
+                write(joinpath(dir, "jobs.list"), "a batch/x.sh\nb batch/x.sh afterok:a\n")
+                write(joinpath(dir, "after-submit.sh"), "echo \"after: \$*\" > \"\$RELAY_RESULTS/ids.txt\"\n")
+            end
+            push()
+            ok, log = relay("submit", "rtoy-chain")
+            @test ok
+            a, b = split(read(joinpath(there, "from-relaysite", "rtoy-chain", "ids.txt"), String))[2:3]
+            @test read(joinpath(ENV["FAKESLURM"], "$b.after"), String) == "$a\n"
+            # a bundle that needs a newer driver is refused by name
+            SimLaunch.make_bundle(rsite, "rtoy-future"; io = devnull) do dir
+                write(joinpath(dir, "RELAY"), "3\n")
+                write(joinpath(dir, "prepare.sh"), "echo should not run\n")
+            end
+            push()
+            ok, log = relay("submit", "rtoy-future")
+            @test !ok && occursin("needs version 3 of this script", log) && !occursin("should not run", log)
+
+            # cancel: a bundle that marks the runs and cancels the jobs
+            slow = spec(replace(read(f, String), "n=6" => "n=6 sleep"))
+            sleep(1.1)
+            b5 = submit("rtoy", slow; site = "relaysite", io = devnull)
+            push()
+            ok, log = relay("submit", b5)
+            @test ok
+            t0 = time()
+            running() = try TOML.parsefile(joinpath(study_scratch(rsite, "rtoy"), "gpu-n6", "simwatch.toml"))["status"] == "running" catch; false end
+            while !running() && time() - t0 < 60; sleep(0.3); end
+            @test running()
+            b6 = cancel("rtoy", slow; site = "relaysite", message = "not needed", io = out)
+            b6 = only(filter(startswith("rtoy-gpu-cancel-"), bundles()))
+            push()
+            ok, log = relay("submit", b6)
+            @test ok && occursin("marked as cancelled: n6", log)
+            n6 = TOML.parsefile(joinpath(study_scratch(rsite, "rtoy"), "gpu-n6", "simwatch.toml"))
+            @test n6["status"] == "cancelled" && n6["message"] == "not needed"
+            # the job has gone, and the report tree says so after a pull
+            relay("status")
+            pull()
+            @test only(r for r in status(["rtoy"]; site = "relaysite", io = devnull) if r.run == "gpu-n6").status == "cancelled"
+            # the tests after this one know nothing of the relay site
+            rm(joinpath(sites, "relaysite.toml"))
+            run(`chmod -R u+w $(joinpath(ENV["SIMLAUNCH_CACHE"], "rtoy"))`)
+            rm(joinpath(ENV["SIMLAUNCH_CACHE"], "rtoy"); recursive = true)
+            rm(joinpath(ENV["SIMLAUNCH_CACHE"], ".sites", "rtoy"); recursive = true)
         end
 
         @testset "list and delete" begin

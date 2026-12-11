@@ -213,7 +213,7 @@ function precompile_script(site::Site, study, group)
         queue = choose_queue(site, type; what = "the precompile job asks for $(time_string(site.precompile_time))",
                              seconds = site.precompile_time, nodes = 1, gpus = gpu ? 1 : 0, checkpoints = false, chain = 1)
     end
-    sbatch_header(io, site, type; queue = queue === nothing ? nothing : queue.partition, gpus = gpu ? 1 : 0,
+    sbatch_header(io, site, type; queue, gpus = gpu ? 1 : 0,
                   time = site.precompile_time, name = "$study-precompile", output = precompile_log(site, study, "%j"),
                   extra = queue === nothing ? String[] : queue.header)
     print(io, """
@@ -373,7 +373,8 @@ end
 function report_versions(io::IO, site::Site, study, needed)
     for envdir in unique!([c.envdir for c in needed])
         mine = manifest_copy(study, site.name, envdir)
-        pull_file(site, joinpath(study_code(site, study), envdir, "Manifest.toml"), mine) || continue
+        (isrelay(site) ? copy_reported_manifest(site, study, envdir, mine) :
+                         pull_file(site, joinpath(study_code(site, study), envdir, "Manifest.toml"), mine)) || continue
         here = manifest_versions(mine)
         for other in sort!(filter(d -> d != site.name && isfile(manifest_copy(study, d, envdir)),
                                   readdir(manifest_store(study))))
@@ -452,6 +453,7 @@ function prepare(study::AbstractString; site::AbstractString, specs = String[], 
                             t.arch, s.archs[t.arch], "", t.name))
     end
     unique!(needed)
+    isrelay(s) && return relay_prepare(study, s, needed; io)
     check_connection(s)
     check_site_copy(s, study; copying = true)
 
@@ -487,7 +489,7 @@ end
 function describe(io::IO, job::Job)
     println(io, "study $(job.study), spec $(job.name), site $(job.site.name)")
     length(job.site.types) == 1 || println(io, "node type: $(job.type.name)")
-    job.queue === nothing || println(io, "queue: $(job.queue.partition)")
+    job.queue === nothing || println(io, "queue: $(job.queue.name)")
     job.nodes > 1 && println(io, "nodes: $(job.nodes)")
     job.gpus > 0 && println(io, "GPUs: $(job.gpus), with $(job.cores) cores")
     println(io, "time: ", job.time === nothing ? "no limit" : time_string(job.time))
@@ -516,21 +518,26 @@ end
 "The user's jobs in the site's queue: pairs of job ID and job name."
 function queued_jobs(site::Site)
     site.slurm || return Pair{String,String}[]
+    site.mirror && return collect(Pair{String,String}, last(relay_queue(site)))
     out = readsite(site, "squeue -h -u \"\$(id -un)\" -o '%i %j' 2>/dev/null || true")
     return [String(a) => String(b) for (a, b) in (split(l; limit = 2) for l in split(out, '\n'; keepempty = false))]
 end
 
-"The partitions among `queues` that take one job at a time and hold one of the user's already."
+"""
+The names of the queues among `queues` that take one job at a time and hold
+one of the user's already.
+"""
 function busy_queues(site::Site, queues)
-    names = [qu.partition for qu in queues if qu.one_at_a_time]
-    isempty(names) && return Set{String}()
-    out = readsite(site, "for p in $(join(q.(names), " ")); do " *
-                         "if [ -n \"\$(squeue -h -u \"\$(id -un)\" -p \"\$p\" -o %i 2>/dev/null | head -n 1)\" ]; then echo \"\$p\"; fi; done")
+    chosen = [qu for qu in queues if qu.one_at_a_time]
+    isempty(chosen) && return Set{String}()
+    out = readsite(site, join(["if [ -n \"\$(squeue -h -u \"\$(id -un)\" $(queue_filter(qu)) -o %i 2>/dev/null | head -n 1)\" ]; " *
+                               "then echo $(q(qu.name)); fi" for qu in chosen], "; "))
     return Set{String}(split(out, '\n'; keepempty = false))
 end
 
 "The jobs of a spec that are queued or running on the site."
 function active_jobs(site::Site, study, name)
+    site.mirror && return relay_active(site, study, name)
     if site.slurm
         return [id for (id, jobname) in queued_jobs(site) if jobname == "$study-$name"]
     end
@@ -577,15 +584,17 @@ function submit(study::AbstractString, spec::AbstractString; site::AbstractStrin
         job = only(load_jobs(study, s, [spec]; queue, only_runs, chain))
         describe(io, job)
         job.queue !== nothing && job.queue.one_at_a_time &&
-            println(io, "(queue $(job.queue.partition) takes one job at a time; `submit` checks that it is free and else takes the next queue)")
+            println(io, "(queue $(job.queue.name) takes one job at a time; `submit` checks that it is free and else takes the next queue)")
         println(io, "--- the batch script ---")
         print(io, generate(job))
         return nothing
     end
 
     check_connection(s)
-    busy = isempty(all_queues(s)) ? Set{String}() : busy_queues(s, all_queues(s))
+    # through a relay, the queue as it last came back; the bundle checks again on the site
+    busy = isempty(all_queues(s)) ? Set{String}() : isrelay(s) ? relay_busy(s) : busy_queues(s, all_queues(s))
     job = only(load_jobs(study, s, [spec]; queue, only_runs, chain, busy))
+    isrelay(s) && return relay_submit(job, spec; chain, io)
     return submit_job(job, spec; chain, io)
 end
 

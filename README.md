@@ -105,6 +105,11 @@ scratch = "/scratch/USER/simlaunch/studies"
 account = "def-NAME"
 ```
 
+Frontier (OLCF) comes too, reached through a relay instead of ssh, since
+every login there needs a one-time code: SimLaunch writes bundles that you
+carry over with Globus and run there with a reviewed script, and reads what
+comes back ([`SITES.md`](SITES.md#connect)). It has not run there yet.
+
 A profile for another cluster goes into the same directory.
 [`SITES.md`](SITES.md) is the reference: where profiles are looked for,
 every key, and how to write a profile for a new cluster.
@@ -162,7 +167,7 @@ a spec. Further fields, in short:
 
 | Field | Meaning |
 | --- | --- |
-| `env = "test+cuda"` | kinds joined by `+`: `cuda`, `metal`, `test` (the test dependencies), `mpi` |
+| `env = "test+cuda"` | kinds joined by `+`: `cuda`, `metal`, `amdgpu`, `test` (the test dependencies), `mpi` |
 | `variant = "base"` | another version of the package, added by `snapshot --variant base=<directory>` |
 | `ranks = 8` | MPI ranks, started by the site's default MPI recipe; `threads` is then per rank |
 | `mpi = "jll"` | another MPI recipe of the site's profile |

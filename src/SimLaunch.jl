@@ -67,6 +67,7 @@ include("actions.jl")
 include("manage.jl")
 include("cleanup.jl")
 include("restart.jl")
+include("relay.jl")
 include("cli.jl")
 
 end # module SimLaunch

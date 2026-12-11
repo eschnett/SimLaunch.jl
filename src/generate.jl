@@ -4,6 +4,16 @@ study_code(site::Site, study) = joinpath(site.code, study)
 study_scratch(site::Site, study) = joinpath(site.scratch, study)
 
 """
+The report tree of a relay site, on the site: what a pull brings back, the
+runs' small files, the job logs and the bundles' answers. Its copy on this
+machine is `report_local`.
+"""
+report_root(site::Site) = joinpath(site.relay.remote, site.relay.from, "simlaunch")
+report_local(site::Site) = joinpath(site.relay.root, site.relay.from, "simlaunch")
+"A study's part of the report tree on the site; empty for a site that has none."
+study_report(site::Site, study) = isrelay(site) ? joinpath(report_root(site), study) : ""
+
+"""
 The study's own Julia depot on a site, for one architecture of the site's
 profile. Its `compiled` directory holds the study's precompiled caches for
 the nodes of that architecture, so that neither another study's prepare nor
@@ -11,7 +21,9 @@ a node of another architecture can change what a job loads; packages,
 artifacts and registries are links into the site's depot.
 """
 study_depot(site::Site, study, arch) = joinpath(study_code(site, study), "depot-" * arch)
-log_file(job::Job, jobid) = joinpath(study_scratch(job.site, job.study), "logs", "$(job.name)-$jobid.out")
+"Slurm's log of a job: in the report tree on a relay site, so that it comes back with every pull."
+log_file(job::Job, jobid) = joinpath(isrelay(job.site) && !job.site.mirror ? study_report(job.site, job.study) :
+                                     study_scratch(job.site, job.study), "logs", "$(job.name)-$jobid.out")
 
 "`gpus` times a memory size such as \"64G\"."
 function scale_mem(mem, gpus)
@@ -23,18 +35,19 @@ end
 """
 The `#SBATCH` lines of a job on a Slurm site, on its kind of node `type`:
 `gpus` GPUs, or `nodes` CPU nodes for `gpus = 0`, with `tasks` tasks on each
-node. `queue` is `nothing` where the site chooses the partition.
+node. `queue` is a `Queue`, or `nothing` where the site chooses the partition.
 """
 function sbatch_header(io::IO, site::Site, type::NodeType; queue, gpus, time, name, output, nodes = 1, tasks = 1,
                        node = "", extra = String[], requeue = false)
     site.account === nothing || println(io, "#SBATCH --account=$(site.account)")
-    queue === nothing || println(io, "#SBATCH --partition=$(queue)")
+    queue === nothing || println(io, "#SBATCH --partition=$(queue.partition)")
+    queue === nothing || queue.qos === nothing || println(io, "#SBATCH --qos=$(queue.qos)")
     println(io, "#SBATCH --nodes=$nodes")
     several = nodes > 1 || tasks > 1
     println(io, several ? "#SBATCH --ntasks-per-node=$tasks" : "#SBATCH --ntasks=1")
     if gpus > 0
         g = type.gpus
-        println(io, "#SBATCH ", replace(g.request, "%d" => string(gpus)))
+        isempty(g.request) || println(io, "#SBATCH ", replace(g.request, "%d" => string(gpus)))
         g.request_cores && println(io, "#SBATCH --cpus-per-task=$(gpus * g.cores ÷ tasks)")
         g.mem === nothing || println(io, "#SBATCH --mem=$(scale_mem(g.mem, gpus))")
     else
@@ -93,7 +106,8 @@ function run_command(job::Job, r::Run)
     envdir = "\"\$CODE\"/" * q(r.envdir)
     # A step under srun has its own shape. Without the job's SLURM_CPUS_PER_TASK, srun does not warn that a
     # step with fewer and wider tasks "may never run" (Slurm 21.08: it runs the same).
-    srun = r.ranks > 0 ? site.mpi[r.mpi].launcher == "srun" : job.pin
+    launch = job.gpus > 0 ? job.type.gpus.launch : String[]  # a site that gives whole nodes: a run takes its GPUs
+    srun = r.ranks > 0 ? site.mpi[r.mpi].launcher == "srun" : job.pin || !isempty(launch)
     words = String[]
     if srun || !isempty(r.vars)
         push!(words, "env")
@@ -127,6 +141,9 @@ function run_command(job::Job, r::Run)
             # variables are set again on the rank's side
             isempty(r.vars) || append!(words, ["env"; ["$k=$(q(v))" for (k, v) in sort!(collect(r.vars))]])
         end
+    elseif !isempty(launch)
+        cores = string(job.gpus * job.type.gpus.cores)
+        append!(words, q.(replace.(launch, "%d" => string(job.gpus), "%c" => cores)))
     elseif job.pin
         push!(words, "srun")
         (job.nodes > 1 || job.tasks > 1) && push!(words, "--nodes=1", "--ntasks=1", "--cpus-per-task=$(job.cores)")
@@ -188,7 +205,7 @@ function generate(job::Job; script = "", successor = true)
     isempty(script) && (script = joinpath(code, "jobs", job.name * ".sh"))
     io = IOBuffer()
     println(io, "#!/bin/bash")
-    site.slurm && sbatch_header(io, site, job.type; queue = job.queue === nothing ? nothing : job.queue.partition,
+    site.slurm && sbatch_header(io, site, job.type; queue = job.queue,
                                 gpus = job.gpus, time = job.time, name = "$(job.study)-$(job.name)",
                                 output = log_file(job, "%j"), nodes = job.nodes, tasks = job.tasks,
                                 node = job.node, requeue = job.mutable,
@@ -209,6 +226,7 @@ function generate(job::Job; script = "", successor = true)
           TOOLS=$(shpath(joinpath(code, "tools")))
           DEPOT=$(shpath(study_depot(site, job.study, job_arch(job))))      # the study's compiled caches, for this architecture
           SCRATCH=$(shpath(scratch))
+          REPORT=$(isrelay(site) ? shpath(study_report(site, job.study)) : "")        # a relay site's report tree, which comes back with every pull; empty: none
           JULIA=$(shpath(site.julia_bin))
           USE_SLURM=$(site.slurm ? 1 : 0)
           TIME_LIMIT=$(something(job.time, ""))        # seconds; empty: none
@@ -286,7 +304,7 @@ function generate(job::Job; script = "", successor = true)
     print(io, """
 
           echo "SimLaunch job \$JOBID: study \$STUDY, spec \$SPEC, site \$SITE, host \$(hostname -s), \$(date)"
-          lscpu 2>/dev/null | grep -m1 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || true$(job.gpus > 0 ? "\nnvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true" : "")
+          lscpu 2>/dev/null | grep -m1 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || true$(job.gpus > 0 ? "\nnvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null || rocm-smi --showproductname 2>/dev/null || true" : "")
           """)
     job.checkpoints && print(io, """
 

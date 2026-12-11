@@ -74,6 +74,8 @@ at first use. `test` adds the project's test dependencies instead.
 """
 const ENV_KINDS = Dict("cuda" => (packages = ["CUDA"], warm = "using CUDA; CUDA.versioninfo()"),
                        "metal" => (packages = ["Metal"], warm = "using Metal; Metal.versioninfo()"),
+                       # a login node has no GPU: loading AMDGPU is what it can warm
+                       "amdgpu" => (packages = ["AMDGPU"], warm = "using AMDGPU"),
                        "mpi" => (packages = ["MPI", "MPIPreferences"], warm = "using MPI"),
                        "test" => (packages = String[], warm = ""))
 
@@ -369,6 +371,9 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
         end
         if ranks > 0
             mode === :parallel && fail("$where: runs with `ranks` run one after another; use `mode = \"sequential\"`")
+            gpus > 0 && !isempty(type.gpus.launch) &&
+                fail("$where: a run in a GPU job on $nodes_of starts under `", join(type.gpus.launch, " "),
+                     "` (its profile's `gpus.launch`), and MPI ranks there are not set up yet")
             ranks % run_nodes == 0 || fail("$where: $ranks ranks do not divide evenly over $run_nodes nodes")
         else
             run_nodes == 1 || fail("$where: `nodes` is for a run with `ranks`")
