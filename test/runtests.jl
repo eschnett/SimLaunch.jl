@@ -1693,6 +1693,26 @@ end
             @test occursin("queue: batch\n", text)
             run(`scancel $other`)
 
+            # a stale queue: it lists the gpu job, which the report tree shows ended since, so debug is free
+            qfile = joinpath(here, "from-relaysite", "queue.txt")
+            saved = read(qfile, String)
+            stale(time) = write(qfile, "# $time\n$id rtoy-gpu RUNNING batch debug\n")
+            stale("2000-01-01T00:00:00Z")
+            @test isempty(SimLaunch.relay_busy(rsite))
+            sleep(1.1)
+            text = sprint(io -> submit("rtoy", f; site = "relaysite", queue = "debug", io))
+            @test occursin("queue: debug\n", text)
+            # still busy: the runs ended before the queue was seen, or one says it is running
+            stale("2999-01-01T00:00:00Z")
+            @test SimLaunch.relay_busy(rsite) == Set(["debug"])
+            stale("2000-01-01T00:00:00Z")
+            n6file = joinpath(rt, "gpu-n6", "simwatch.toml")
+            n6text = read(n6file, String)
+            write(n6file, replace(n6text, r"^status = .*$"m => "status = \"running\""))
+            @test SimLaunch.relay_busy(rsite) == Set(["debug"])
+            write(n6file, n6text)
+            write(qfile, saved)
+
             # a chain: jobs.list submits each job after the one before
             sleep(1.1)
             SimLaunch.make_bundle(rsite, "rtoy-chain"; io = devnull) do dir

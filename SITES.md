@@ -162,7 +162,10 @@ differs; read it, push it and install it on the site as `~/bin/relay`.
   run's SimWatch file and disk usage, the job logs, and each ended job's
   list of files. `status`, `wait` and `usage` read its copy on this machine,
   as the last pull brought it; `relay status` on the site writes the queue
-  for them, `from-<site>/queue.txt`.
+  for them, `from-<site>/queue.txt`. `submit` takes a queue with
+  `one_at_a_time` as busy when that file lists a job of yours there, unless
+  the report tree shows the job ended since: its runs have all ended, the
+  last of them after the file was written.
 - The output stays on the site. `fetch` writes a list of the files it
   wants for `globus transfer --batch` and prints the command; run again, it
   moves what came into `simlaunch-data/`.

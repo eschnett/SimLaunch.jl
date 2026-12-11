@@ -1387,7 +1387,16 @@ runs on the laptop. `usage` adds up its `diskusage.toml` files; `--measure`
 is refused. The queue is the one thing the jobs do not report: `relay
 status` writes `squeue`'s view of the user's jobs, with its time, to
 `from-<site>/queue.txt`, and a run that says queued or running is `lost` only
-when that file is newer than the run's own last update. `status` says how
+when that file is newer than the run's own last update. The same
+comparison the other way round frees a queue that takes one job at a time:
+`submit` takes it as busy when the file lists a job there, unless the
+report tree shows that job ended after the file was written (it has runs,
+none of them queued or running, and the last updated later). Without that,
+a job that ended and was pulled kept the queue busy until the next `relay
+status`, and `submit` refused, or took the next queue (seen on Frontier's
+debug queue, 2026-12-11). A job that is not SimLaunch's, or that was killed
+before its runs could say so, stays busy; the bundle checks `squeue` on the
+site in any case. `status` says how
 old the report tree and the queue are, and lists the bundles in `to-<site>/`
 that have not been submitted. `wait` polls the report tree, every minute by
 default, so it ends once pulls bring the runs' last state, by hand or by
