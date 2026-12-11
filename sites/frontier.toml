@@ -26,11 +26,15 @@ account = "<your OLCF project, such as ABC123>"
 # One kind of node: one 64-core AMD "Optimized 3rd Gen EPYC", of which the
 # default core specialization (-S 8) leaves 56, 512 GB, and 4 MI250X, which
 # are 8 GCDs of 64 GB that Slurm and ROCm count as GPUs. A job gets whole
-# nodes: the guide's batch script asks for no GPUs, and a run takes its GCDs
-# from an srun step, 7 cores each, each GCD bound to the cores next to it.
+# nodes, and a job is charged for its nodes whatever it uses of them: the
+# guide's batch script asks for no GPUs, and a run takes its GCDs from an srun
+# step, 7 cores each, each GCD bound to the cores next to it, which also shows
+# each task its own GCDs only. Runs side by side (`mode = "parallel"`) each get
+# their share of the GCDs; a run with MPI ranks is one task per rank, with its
+# share of the GCDs (PLAN.md, "Filling a Frontier node").
 [[slurm.nodes]]
 name = "mi250x"
-gpus = { request = "", cores = 7, request_cores = false, max = 8, launch = "srun --nodes=1 --ntasks=1 --cpus-per-task=%c --gpus-per-task=%d --gpu-bind=closest" }
+gpus = { request = "", cores = 7, request_cores = false, max = 8, launch = "srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=%d --gpu-bind=closest" }
 arch = "zen3"
 queues = [                             # in the order of preference
   # a QOS of batch: one job per user, waiting or running; no production work, no chains
@@ -52,6 +56,24 @@ modules = ["rocm/7.0.2"]               # AMDGPU.jl uses the system's ROCm
 login_arch = "zen3"
 precompile_tasks = 8                   # login nodes are shared
 compute_internet = false               # not said in the guide: prepare fetches everything, and jobs run offline
+
+[mpi]
+default = "cray"                       # for a run that names no recipe
+
+# Cray MPICH of the default programming environment, as MPI.jl's
+# configuration page says for a Cray system: MPIPreferences reads the library,
+# its ABI and the GTL that reads device memory from `cc --cray-print-opts=all`
+# on the login node. Not run on Frontier yet: the first bundle checks the ABI
+# it records (prepare.log), that juliaup's Julia loads the library, and that
+# device buffers pass.
+[mpi.cray]
+binary = "system"
+modules = ["craype-accel-amd-gfx90a"]  # after rocm: puts the GTL, libmpi_gtl_hsa, into the PE's options
+launcher = "srun"
+env = { MPICH_GPU_SUPPORT_ENABLED = "1" }   # device buffers; also the switch of MPIPreferences' preload of the GTL
+[mpi.cray.preferences]
+vendor = "cray"
+mpiexec = "srun"
 
 [env]
 JULIA_PKG_OFFLINE = "true"

@@ -251,7 +251,7 @@ queues = [{ partition = "h200q", max_time = "24:00:00" }]
 | `request_cores` | `true` | `false`: the site hands out the cores with the GPU; none are asked for |
 | `mem` | none | Memory per GPU, such as `"64G"`; without it none is asked for |
 | `max` | none | The most GPUs of a job |
-| `launch` | none | The command a run of a GPU job starts under, with `%d` for its GPUs and `%c` for their cores: Frontier's `"srun --nodes=1 --ntasks=1 --cpus-per-task=%c --gpus-per-task=%d --gpu-bind=closest"`. A run with MPI ranks is refused there |
+| `launch` | none | The `srun` step a run of a GPU job starts under, per task: `%d` its GPUs, `%c` their cores, `%t` the step's tasks and `%n` its nodes. Frontier's: `"srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=%d --gpu-bind=closest"`. A run without ranks is one task, with all the job's GPUs or, side by side with others, its share; a run with ranks is a task per rank, each with its share, and its recipe's launcher arguments follow. Without `%t`, a run with MPI ranks is refused |
 
 A queue belongs to one kind of node, and `--queue` names a queue of the
 job's kind. A partition that holds nodes of two kinds is listed with each,

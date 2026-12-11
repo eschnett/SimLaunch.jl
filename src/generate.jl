@@ -99,6 +99,14 @@ function recipe_setup(io::IO, site::Site, recipe; indent = "")
     return
 end
 
+"""
+The words of a GPU kind's `launch`, the srun step of a run: `tasks` tasks on
+`nodes` nodes, each with `gpus` GPUs and their cores.
+"""
+launch_words(job::Job; tasks, nodes = 1, gpus) =
+    q.(replace.(job.type.gpus.launch, "%d" => string(gpus), "%c" => string(gpus * job.type.gpus.cores),
+                "%t" => string(tasks), "%n" => string(nodes)))
+
 "The command of one run, as bash text: its launcher, its placement and its Julia command."
 function run_command(job::Job, r::Run)
     site = job.site
@@ -116,7 +124,12 @@ function run_command(job::Job, r::Run)
     end
     if r.ranks > 0
         rec = site.mpi[r.mpi]
-        if rec.launcher == "srun"
+        if rec.launcher == "srun" && !isempty(launch)
+            # each rank a task of the run's step, with its GPUs and their cores; srun takes options in any order
+            append!(words, launch_words(job; tasks = r.ranks, nodes = r.nodes, gpus = job.gpus ÷ r.ranks))
+            append!(words, q.(rec.launcher_args), q.(r.launcher_args))
+            push!(words, "--kill-on-bad-exit=1")
+        elseif rec.launcher == "srun"
             push!(words, "srun")
             append!(words, q.(rec.launcher_args), q.(r.launcher_args))
             # else the other ranks of one that died wait in MPI until the time limit
@@ -142,8 +155,8 @@ function run_command(job::Job, r::Run)
             isempty(r.vars) || append!(words, ["env"; ["$k=$(q(v))" for (k, v) in sort!(collect(r.vars))]])
         end
     elseif !isempty(launch)
-        cores = string(job.gpus * job.type.gpus.cores)
-        append!(words, q.(replace.(launch, "%d" => string(job.gpus), "%c" => cores)))
+        # runs side by side: each its share of the GPUs, on GPUs of its own
+        append!(words, launch_words(job; tasks = 1, gpus = job.mode === :parallel ? job.gpus ÷ length(job.runs) : job.gpus))
     elseif job.pin
         push!(words, "srun")
         (job.nodes > 1 || job.tasks > 1) && push!(words, "--nodes=1", "--ntasks=1", "--cpus-per-task=$(job.cores)")

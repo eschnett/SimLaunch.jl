@@ -38,7 +38,8 @@ struct GPUs
     request_cores::Bool               # false: the site hands them out with the GPU
     mem::Union{String,Nothing}        # per GPU, such as "64G"; nothing: not asked for
     max::Union{Int,Nothing}           # per job
-    launch::Vector{String}            # the command a run starts under, %d its GPUs and %c their cores; empty: none
+    launch::Vector{String}            # the srun step a run starts under, per task: %d GPUs, %c cores; %t tasks, %n nodes.
+                                      # empty: none. Without %t, no ranks
 end
 
 """
@@ -197,7 +198,8 @@ function read_node_types(slurm, archs, file; named::Bool)
             haskey(g, "cores") || fail("$where: `gpus.cores` gives the cores per GPU")
             launch = get(g, "launch", "")
             launch isa AbstractString && (isempty(launch) || occursin("%d", launch)) ||
-                fail("$where: `gpus.launch` is the command a run starts under, such as \"srun --ntasks=1 --gpus-per-task=%d\", with %d for its GPUs")
+                fail("$where: `gpus.launch` is the step a run starts under, such as ",
+                     "\"srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=%d\", with %d for a task's GPUs")
             isempty(g["request"]) && isempty(launch) &&
                 fail("$where: `gpus.request = \"\"` asks for no GPUs, so a run needs `gpus.launch` to get its own")
             gpus = GPUs(g["request"], g["cores"], get(g, "request_cores", true), get(g, "mem", nothing), get(g, "max", nothing),
