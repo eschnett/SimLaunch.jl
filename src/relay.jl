@@ -68,16 +68,46 @@ hold the job.
 """
 relay_lost(when, jobs, job, updated) = when !== nothing && updated !== nothing && updated < when && !haskey(jobs, job)
 
-"The queues that take one job at a time and, as the relay last saw it, hold one of the user's."
+"""
+Whether the report tree shows that job `job`, named `jobname` (`<study>-<spec>`),
+ended after the relay last saw the queue at `when`: it has runs, none of them
+queued or running, and the last of them was updated after `when`. A job that
+is not SimLaunch's, or that was killed before its runs could say so, has not.
+"""
+function relay_ended(site::Site, when, job, jobname)
+    when === nothing && return false
+    view = relay_view(site)
+    root = report_local(site)
+    isdir(root) || return false
+    last = nothing
+    for study in readdir(root)
+        isdir(joinpath(root, study)) && startswith(jobname, study * "-") || continue
+        for (_, text) in run_files(view, study, "simwatch.toml")
+            t = try TOML.parse(text) catch; continue end
+            string(get(get(t, "slurm", Dict{String,Any}()), "job_id", "")) == job || continue
+            get(t, "status", "") in ("queued", "starting", "running") && return false
+            updated = utc_time(string(get(t, "updated", "")))
+            updated === nothing && return false
+            last = last === nothing ? updated : max(last, updated)
+        end
+    end
+    return last !== nothing && last > when
+end
+
+"""
+The queues that take one job at a time and, as the relay last saw it, hold one
+of the user's. A job there that the report tree shows ended since does not count.
+"""
 function relay_busy(site::Site)
-    _, jobs = relay_queue(site)
+    when, _ = relay_queue(site)
     file = joinpath(relay_from(site), "queue.txt")
     busy = Set{String}()
     isfile(file) || return busy
     for l in readlines(file)[2:end], qu in all_queues(site)
         w = split(l)
-        qu.one_at_a_time && length(w) >= 4 && w[4] == qu.partition &&
-            (qu.qos === nothing || (length(w) >= 5 && w[5] == qu.qos)) && push!(busy, qu.name)
+        qu.one_at_a_time && qu.name ∉ busy && length(w) >= 4 && w[4] == qu.partition &&
+            (qu.qos === nothing || (length(w) >= 5 && w[5] == qu.qos)) &&
+            !relay_ended(site, when, w[1], w[2]) && push!(busy, qu.name)
     end
     return busy
 end
