@@ -176,7 +176,11 @@ function prepare_script(site::Site, study, needed)
         if !isempty(c.mpi)
             rec = site.mpi[c.mpi]
             prefs = isempty(rec.preferences) ? "" : " " * q(sprint(io -> TOML.print(io, rec.preferences; sorted = true)))
-            println(io, "$julia --startup-file=no --project=\"\$CODE\"/$(q(c.envdir)) \"\$CODE\"/tools/set_mpi.jl $(rec.binary)$prefs")
+            # without compiled modules: run before JULIA_CPU_TARGET is set, it would leave caches of Preferences and
+            # MPIPreferences for this CPU, which Pkg.precompile takes as current and its target cannot load
+            # (Frontier, 2026-12-11)
+            println(io, "$julia --startup-file=no --compiled-modules=no --project=\"\$CODE\"/$(q(c.envdir)) ",
+                    "\"\$CODE\"/tools/set_mpi.jl $(rec.binary)$prefs")
         end
         println(io, ")")
         done && println(io, "fi")

@@ -23,3 +23,10 @@ else
 end
 Pkg.instantiate()
 println("MPI of ", Base.active_project(), ": ", ARGS[1])
+# what MPIPreferences chose, for the log: on a system MPI the ABI is what it found in the library
+let file = joinpath(dirname(Base.active_project()), "LocalPreferences.toml")
+    prefs = isfile(file) ? get(TOML.parsefile(file), "MPIPreferences", Dict{String,Any}()) : Dict{String,Any}()
+    for key in ("binary", "abi", "libmpi", "mpiexec", "preloads", "preloads_env_switch")
+        haskey(prefs, key) && println("  ", key, " = ", repr(prefs[key]))
+    end
+end

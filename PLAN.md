@@ -1457,8 +1457,128 @@ directories as placeholders, from the OLCF Frontier user guide:
   then `extended` (24 hours, 64 nodes). A queue gets a key `qos`; its name,
   as `--queue` gives it, is the QOS where there is one;
 - `bin = "~/.juliaup/bin/julia"`, `modules = ["rocm/7.0.2"]`, an
-  environment kind `amdgpu` (AMDGPU.jl), and no MPI recipe yet;
+  environment kind `amdgpu` (AMDGPU.jl), and at first no MPI recipe
+  (the recipe `cray` came on 2026-12-11, below);
 - the GPU line of a job's log asks `rocm-smi` where `nvidia-smi` is absent.
+
+**Filling a Frontier node (2026-12-11; written and tested with the fake
+Slurm, not yet run on Frontier).** Frontier charges a job
+for its nodes times its wall time, whatever it uses of them (the guide's
+"Node-Hour Calculation"): a run on one GCD pays for eight. Two ways fill a
+node, and both take their GCDs from `srun` steps, as a run does now:
+
+1. *Runs side by side, without MPI.* In a GPU job with `mode =
+   "parallel"`, each run's step gets `gpus / runs` GCDs (which must
+   divide) and 7 cores for each; the steps hold disjoint GCDs and run at
+   once. Today every run's step asks for all the job's GCDs, so Slurm
+   would start them one after another. TreeAMR's GPU tests, Float64 and
+   Float32, would take one node for half the time.
+2. *One run of up to 8 ranks, one GCD or more each*, under Cray MPICH.
+   `--gpu-bind=closest` shows each rank its own GCDs only (it sets
+   `ROCR_VISIBLE_DEVICES` per task), so a rank uses its first device
+   rather than choosing one by rank.
+
+`gpus.launch` stays the command of one step, and its placeholders become
+per task: `%d` GPUs, `%c` cores, and new `%t`, the step's tasks, and `%n`,
+its nodes. A run without ranks is one task; a run with `R` ranks is `R`
+tasks of `gpus / R` GPUs each. Frontier's becomes
+`srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=%d --gpu-bind=closest`.
+A run with ranks appends its recipe's `launcher_args`, its own and
+`--kill-on-bad-exit=1` to those words. The two refusals that stand in the
+way now go for a GPU kind with `launch`: a recipe under `srun` is what
+such a job needs, and a recipe with an `mpiexec` is refused there instead,
+since nothing gives its ranks their GCDs. A `launch` without `%t` keeps
+refusing ranks, so a profile written for 0.1.0 means what it meant.
+
+The recipe, in `sites/frontier.toml`, with nothing of a user in it:
+
+```toml
+[mpi]
+default = "cray"
+
+[mpi.cray]                     # Cray MPICH, the programming environment's
+binary = "system"
+modules = ["craype-accel-amd-gfx90a"]   # puts the GTL, libmpi_gtl_hsa, into the PE's options
+launcher = "srun"
+env = { MPICH_GPU_SUPPORT_ENABLED = "1" }   # device buffers; also the switch of the GTL's preload
+[mpi.cray.preferences]
+vendor = "cray"                # MPIPreferences reads library, GTL preload and switch from `cc --cray-print-opts=all`
+mpiexec = "srun"
+```
+
+`vendor = "cray"` is MPI.jl's documented way on Cray systems
+(juliaparallel.org/MPI.jl, "Configuration"); `prepare` runs it on the
+login node with the recipe's modules loaded, which is where it must run.
+Not known until a job has run, and so checked by the first bundle:
+
+- which ABI the library has. Some builds of Cray MPICH are MPICH's ABI
+  and some are not; MPIPreferences records what it finds as `abi`, and
+  MPI.jl's constants follow it, so a wrong one is wrong handles and
+  datatypes rather than an error at load. `set_mpi.jl` prints what
+  MPIPreferences chose (`binary`, `abi`, `libmpi`, `mpiexec`, `preloads`,
+  `preloads_env_switch`), so every `prepare.log` shows it, on every site,
+  and the `mpi` environment's warm step, after it is compiled, loads the
+  library and prints `MPI.Get_library_version()`. If `vendor = "cray"`
+  guesses wrong, the recipe names `library_names` and `abi`
+  itself;
+- that juliaup's Julia loads Cray's `libmpi` (on the Alliance clusters it
+  could not load Open MPI, and a patched Julia did);
+- that the GTL is preloaded with `rocm/7.0.2`;
+- whether OLCF's optional `GTL_ENABLE_HSA_IPC_SIGNAL_CACHE` and
+  `HSA_ENABLE_IPC_MODE_LEGACY` are wanted.
+
+*The first bundle* (2026-12-11, TreeAMR's MPI+GPU acceptance run,
+`jobs/mpi-gpu-frontier.toml`) answered the ABI: on login08, with the
+default programming environment and `rocm/7.0.2`, MPIPreferences found Cray
+MPICH 9.1.0 (ANL base 4.3.0a1), `libmpi_cray.so`, `abi = "MPICH"`, and
+preloads `libmpi_gtl_hsa.so` under `MPICH_GPU_SUPPORT_ENABLED`; juliaup's
+Julia loaded it. Its prepare then failed in `Pkg.precompile`: "Precompiled
+image … Preferences not available". `set_mpi.jl` had loaded MPIPreferences
+before `JULIA_CPU_TARGET` was set, which left caches of Preferences for the
+login node's own CPU in the study's depot; `Pkg.precompile` took them as
+current, and its `znver3` target could not load them. `set_mpi.jl` now runs
+with `--compiled-modules=no` and leaves no caches. A site that compiles on
+its login node with a target, as Trillium's do, could have met it too. The
+failed study's depot keeps those caches, so the next bundle is a new study.
+
+*The second bundle* (study `treeamr-frontier-3`, job 6158743 on
+frontier01664, 2026-12-11, 23 minutes of the 1.5 hours) prepared and ran
+all 16 runs: the recipe works. Every rank count started as one `srun`
+step with its share of the GCDs, and every run of the workload exited 0.
+The comparisons against the serial run, in Float64 and in Float32: through
+host mirrors, 2, 4 and 8 ranks print what the serial run prints; with the
+device buffers handed to Cray MPICH (`MPICH_GPU_SUPPORT_ENABLED=1`, the
+GTL preloaded), 2, 4 and 8 ranks give wrong values, silently, more of them
+with more ranks (1, 9 and 26 differing lines in Float64). On CUDA, Symmetry
+and Trillium, the same comparison passed both ways. TreeAMR synchronizes
+the backend before it hands a buffer to MPI. All ranks are on one node, so
+Cray MPICH moves device buffers by GPU IPC.
+
+*A third bundle* (spec `ipc-diag`, job 6159908 on frontier08440) ran the
+direct path again in Float64 against job 6158743's serial run. As before,
+2 ranks gave the same one wrong line, with the same hashes: the error is
+deterministic. With `MPICH_GPU_IPC_ENABLED=0` it was no better (3 wrong
+lines at 2 ranks, 26 at 8), nor with OLCF's `HSA_ENABLE_IPC_MODE_LEGACY=1`
+and `GTL_ENABLE_HSA_IPC_SIGNAL_CACHE=1` (2 and 26). So GPU IPC is not the
+cause, and no setting of the recipe tried fixes it. What is left lies
+between TreeAMR, MPI.jl's AMDGPU extension and the GTL: how a buffer that
+is a view of a device array reaches MPI as a pointer, whether the GTL
+recognizes AMDGPU.jl's allocations as device memory, and stream order.
+A small MPI.jl reproducer on Frontier, without TreeAMR, would tell. Until
+then a TreeAMR run on Frontier stages through host mirrors
+(`deviceaware = false`), which is right at 2, 4 and 8 ranks; the recipe
+keeps `MPICH_GPU_SUPPORT_ENABLED=1`, which the staged path does not use.
+
+*Several nodes* come later: a GPU job is one node now, and Frontier's
+whole nodes would make `resources = { gpus = 16 }` two of them.
+
+*Checks.* The tests: Frontier's reference script for a job with a parallel
+pair and a run of 8 ranks, and the refusals (GPUs that do not divide, an
+`mpiexec` recipe, a `launch` without `%t`). On Frontier, through Erik:
+TreeAMR's MPI+GPU acceptance workload (`test/mpi_device_workload.jl`, as
+`jobs/mpi-gpu.toml` runs it on Symmetry) at 2, 4 and 8 ranks, through host
+mirrors and with device buffers, against the serial run. It needs an
+AMDGPU branch in TreeAMR's workload, as `test/gpu_tests.jl` got one.
 
 Orion purges files older than 90 days. Since every `submit` bundle carries
 the snapshot and the prepare step, it copies and compiles again what a purge
@@ -1475,8 +1595,11 @@ on the site submits nothing, and a cancel bundle marks its runs.
 
 **Open:**
 
-- MPI on Frontier: Cray MPICH under `srun`, perhaps through mpi_abi_wrapper,
-  with `MPICH_GPU_SUPPORT_ENABLED=1` for device buffers;
+- MPI on Frontier: through host mirrors it is right; device buffers handed
+  to Cray MPICH give wrong values, with GPU IPC on or off ("Filling a
+  Frontier node" above): a reproducer with MPI.jl and AMDGPU.jl alone is
+  next, outside SimLaunch. Runs side by side on a node have not run there
+  yet; several GPU nodes in one job;
 - `delete`, `usage --measure`, `resubmit` and `list` through the relay;
 - fetched copies stay in `<relay>/fetched/` only until they are moved, but
   the report tree grows on both ends, since a pull deletes nothing; clearing

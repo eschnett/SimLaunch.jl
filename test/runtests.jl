@@ -584,8 +584,48 @@ end
                 @test occursin("REPORT=/lustre/orion/abc123/scratch/user/relay/from-frontier/simlaunch/toy ", script)
                 @test gpuspec("1:30:00", "queue = \"batch\"\n").queue.qos === nothing
                 @test gpuspec("12:00:00").queue.name == "extended"
-                @test_throws "MPI ranks there are not set up" resolve(TOML.parse("name = \"g\"\nresources = { gpus = 1 }\ntime = \"1:00\"\n[[run]]\nlabel = \"a\"\ncmd = \"x.jl\"\nranks = 2\nmpi = \"x\"\n"),
-                                                                      frontier; study = "toy", project = "Toy")
+                # filling a node: runs side by side, each on its share of the GCDs, and MPI ranks, one task each
+                onfrontier(text; site = frontier) = resolve(TOML.parse(text), site; study = "toy", project = "Toy")
+                pair(gpus; threads = "") = "name = \"p\"\nenv = \"test+amdgpu\"\nresources = { gpus = $gpus }\ntime = \"1:00:00\"\nmode = \"parallel\"\n" *
+                                           "[[run]]\nlabel = \"f64\"\ncmd = \"x.jl\"\n$threads[[run]]\nlabel = \"f32\"\ncmd = \"x.jl\"\n"
+                j = onfrontier(pair(2))
+                @test j.cores == 14 && all(r -> r.threads == 7, j.runs)
+                script = generate(j)
+                @test count("srun --nodes=1 --ntasks=1 --cpus-per-task=7 --gpus-per-task=1 --gpu-bind=closest ", script) == 2
+                @test occursin("--cpus-per-task=14 --gpus-per-task=2 ", generate(onfrontier(pair(4))))
+                @test_throws "2 runs side by side cannot share the job's 3 GPUs evenly" onfrontier(pair(3))
+                @test_throws "run f64 asks for 10 threads, but its 1 of the job's GPUs come with 7 cores" onfrontier(pair(2; threads = "threads = 10\n"))
+                ranked = "name = \"m\"\nenv = \"test+amdgpu\"\nresources = { gpus = 8 }\ntime = \"1:00:00\"\nthreads = 7\n" *
+                         "[[run]]\nlabel = \"r8\"\ncmd = \"x.jl\"\nranks = 8\n[[run]]\nlabel = \"r2\"\ncmd = \"x.jl\"\nranks = 2\nthreads = 28\n"
+                j = onfrontier(ranked)
+                @test all(r -> r.mpi == "cray" && r.envdir == "envs/default-test+amdgpu+mpi-cray", j.runs) && j.tasks == 8
+                script = generate(j)
+                @test occursin("#SBATCH --nodes=1\n#SBATCH --ntasks-per-node=8\n", script)
+                @test occursin("srun --nodes=1 --ntasks=8 --cpus-per-task=7 --gpus-per-task=1 --gpu-bind=closest --kill-on-bad-exit=1 ", script)
+                @test occursin("srun --nodes=1 --ntasks=2 --cpus-per-task=28 --gpus-per-task=4 --gpu-bind=closest --kill-on-bad-exit=1 ", script)
+                @test occursin("module load craype-accel-amd-gfx90a", script) && occursin("MPICH_GPU_SUPPORT_ENABLED=1", script)
+                reference = joinpath(@__DIR__, "reference", "frontier-mpi.sh")
+                get(ENV, "SIMLAUNCH_UPDATE_REFERENCE", "") == "1" && write(reference, script)
+                @test script == read(reference, String)
+                @test success(`bash -n $reference`)
+                prep = SimLaunch.prepare_script(frontier, "toy", combos(j))
+                @test occursin("--startup-file=no --compiled-modules=no --project=\"\$CODE\"/envs/default-test+amdgpu+mpi-cray \"\$CODE\"/tools/set_mpi.jl system 'mpiexec = \"srun\"\nvendor = \"cray\"\n'", prep)
+                @test occursin("Get_library_version", prep)
+                @test_throws "8 ranks cannot share the job's 4 GPUs evenly" onfrontier(replace(ranked, "gpus = 8" => "gpus = 4"))
+                @test_throws "3 ranks cannot share the job's 8 GPUs evenly" onfrontier(replace(ranked, "ranks = 2" => "ranks = 3"))
+                @test_throws "runs with `ranks` run one after another" onfrontier(replace(ranked, "threads = 7\n" => "threads = 7\nmode = \"parallel\"\n"))
+                # a recipe with its own mpiexec gives its ranks no GCDs; a `launch` without %t starts no ranks
+                write(joinpath(root, "nosites", "frontier-hydra.toml"),
+                      "base = \"frontier\"\n[mpi.hydra]\nbinary = \"system\"\nlauncher = \"mpiexec\"\nimplementation = \"mpich\"\n" *
+                      "[[slurm.nodes]]\nname = \"old\"\narch = \"zen3\"\nqueues = [{ partition = \"batch\" }]\n" *
+                      "gpus = { request = \"\", cores = 7, max = 8, launch = \"srun --ntasks=1 --gpus-per-task=%d\" }\n" *
+                      "[[slurm.nodes]]\nname = \"mi250x\"\narch = \"zen3\"\nqueues = [{ partition = \"batch\" }]\n" *
+                      "gpus = { request = \"\", cores = 7, max = 8, launch = \"srun --ntasks=%t --gpus-per-task=%d\" }\n")
+                hydra = load_site("frontier-hydra")
+                @test_throws "the MPI recipe hydra of frontier-hydra starts its ranks with its mpiexec" onfrontier("node_type = \"mi250x\"\n" * ranked * "mpi = \"hydra\"\n"; site = hydra)
+                @test_throws "which has no %t for its tasks" onfrontier(ranked; site = hydra)
+                @test onfrontier("node_type = \"mi250x\"\n" * ranked; site = hydra).runs[1].mpi == "cray"
+                rm(joinpath(root, "nosites", "frontier-hydra.toml"))
                 # a relay site compiles on its login node only
                 write(joinpath(root, "nosites", "frontier.toml"), read(joinpath(root, "nosites", "frontier.toml"), String) *
                       "[[slurm.nodes]]\nname = \"other\"\ncores = 8\narch = \"zen4\"\nqueues = [{ partition = \"x\" }]\n[arch]\nzen4 = \"znver4\"\n")

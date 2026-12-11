@@ -76,7 +76,9 @@ const ENV_KINDS = Dict("cuda" => (packages = ["CUDA"], warm = "using CUDA; CUDA.
                        "metal" => (packages = ["Metal"], warm = "using Metal; Metal.versioninfo()"),
                        # a login node has no GPU: loading AMDGPU is what it can warm
                        "amdgpu" => (packages = ["AMDGPU"], warm = "using AMDGPU"),
-                       "mpi" => (packages = ["MPI", "MPIPreferences"], warm = "using MPI"),
+                       "mpi" => (packages = ["MPI", "MPIPreferences"],
+                                  # loads the library, and names it in the log
+                                  warm = "using MPI; println(\"MPI library: \", strip(MPI.Get_library_version()))"),
                        "test" => (packages = String[], warm = ""))
 
 "The kinds of an environment, without \"default\"."
@@ -354,6 +356,7 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
         end
 
         # MPI: ranks, the nodes they are spread over, the recipe, the placement
+        launch = gpus > 0 ? type.gpus.launch : String[]
         ranks = get(r, "ranks", 0)
         ranks isa Integer && ranks >= 0 || fail("$where: `ranks` must be a number of MPI ranks")
         run_nodes = get(r, "nodes", ranks > 0 ? nodes : 1)
@@ -371,9 +374,15 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
         end
         if ranks > 0
             mode === :parallel && fail("$where: runs with `ranks` run one after another; use `mode = \"sequential\"`")
-            gpus > 0 && !isempty(type.gpus.launch) &&
-                fail("$where: a run in a GPU job on $nodes_of starts under `", join(type.gpus.launch, " "),
-                     "` (its profile's `gpus.launch`), and MPI ranks there are not set up yet")
+            # a site that gives whole nodes: each rank is a task of the run's step, with its share of the GPUs
+            if !isempty(launch)
+                any(contains("%t"), launch) ||
+                    fail("$where: a run in a GPU job on $nodes_of starts under `", join(launch, " "),
+                         "` (its profile's `gpus.launch`), which has no %t for its tasks, so it cannot start ranks")
+                gpus % ranks == 0 ||
+                    fail("$where: $ranks ranks cannot share the job's $gpus GPU$(gpus == 1 ? "" : "s") evenly; ",
+                         "each rank gets the same number of GPUs, at least one")
+            end
             ranks % run_nodes == 0 || fail("$where: $ranks ranks do not divide evenly over $run_nodes nodes")
         else
             run_nodes == 1 || fail("$where: `nodes` is for a run with `ranks`")
@@ -388,9 +397,15 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
                      ". Set them in ", joinpath(user_sites_dir(), site.name * ".toml"), " (see SITES.md), or name another recipe")
             run_nodes > 1 && !rec.multi_node &&
                 fail("$where: the MPI recipe $recipe of $(site.name) starts its ranks on one node only")
-            rec.launcher == "srun" && gpus > 0 &&
-                fail("$where: the MPI recipe $recipe of $(site.name) starts its ranks with srun, which a GPU job's ",
-                     "allocation here is not set up for; use a recipe with `launcher = \"mpiexec\"`")
+            if isempty(launch)
+                rec.launcher == "srun" && gpus > 0 &&
+                    fail("$where: the MPI recipe $recipe of $(site.name) starts its ranks with srun, which a GPU job's ",
+                         "allocation here is not set up for; use a recipe with `launcher = \"mpiexec\"`")
+            else
+                ranks > 0 && rec.launcher != "srun" &&
+                    fail("$where: the MPI recipe $recipe of $(site.name) starts its ranks with its mpiexec, but on $nodes_of ",
+                         "a run's GPUs come from its srun step (`gpus.launch`); use a recipe with `launcher = \"srun\"`")
+            end
             "mpi" in env_kinds(env) || (env = join([env_kinds(env); "mpi"], '+'))
             isempty(julia) || rec.julia_bin === nothing ||
                 fail("$where: the MPI recipe $recipe of $(site.name) runs its own Julia, $(rec.julia_bin), ",
@@ -470,7 +485,18 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
         label in labels || label in scans || fail("$file has no run $(repr(label)); its runs: ", join(labels, ", "))
     end
 
-    # does the allocation hold the runs side by side?
+    # does the allocation hold the runs side by side? Where a run's GPUs come from its own step, each gets its share
+    if mode === :parallel && gpus > 0 && !isempty(type.gpus.launch)
+        gpus % length(runs) == 0 ||
+            fail("$file: $(length(runs)) runs side by side cannot share the job's $gpus GPU$(gpus == 1 ? "" : "s") evenly; ",
+                 "each run gets the same number of GPUs, at least one")
+        share = cores ÷ length(runs)
+        for r in runs
+            r.threads <= share ||
+                fail("$file: run $(r.label) asks for $(r.threads) threads, but its $(gpus ÷ length(runs)) of the job's GPUs ",
+                     "come with $share cores")
+        end
+    end
     if mode === :parallel
         total = sum(r.threads for r in runs)
         total <= cores ||

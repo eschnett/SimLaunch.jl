@@ -77,7 +77,7 @@ In `[site.<name>]`, or at the top level as a default.
 | --- | --- | --- |
 | `time` | required on a cluster | The time limit: `"H:MM:SS"`, `"D-HH:MM:SS"`, `"MM:SS"` or minutes |
 | `resources` | `{ nodes = 1 }` | `{ nodes = N }`: whole CPU nodes. `{ gpus = N }`: GPUs, with the cores and memory the site's profile gives each |
-| `mode` | `"sequential"` | `"sequential"`: one run after another. `"parallel"`: all at once, sharing the cores |
+| `mode` | `"sequential"` | `"sequential"`: one run after another. `"parallel"`: all at once, sharing the cores. Where each run of a GPU job gets its GPUs from an `srun` step (Frontier), parallel runs share the GPUs too, each its own: two runs with `gpus = 2` get one each |
 | `threads` | see below | Julia threads of every run (per rank, for a run with ranks) |
 | `pin` | `false` | `JULIA_EXCLUSIVE=1`, `srun --cpu-bind=none` and `-t N,0`. Sequential CPU jobs on a cluster only; not for a run with `ranks` or `placement` |
 | `env` | `"default"` | The runs' environment: see [Environments](#environments) |
@@ -279,6 +279,13 @@ placement = "numa"                  # rank i of the 8 on its node: NUMA domain i
   nodes and the count in its own words (`--host` for Open MPI, `-hosts` and
   `-ppn` for Hydra), which the recipe's `implementation` says.
 - Runs with ranks need `mode = "sequential"`.
+- In a GPU job on a site that gives whole nodes and starts each run in an
+  `srun` step of its own (Frontier: its profile's `gpus.launch`), each rank
+  is a task of that step with an equal share of the job's GPUs and their
+  cores. `resources = { gpus = 8 }` and `ranks = 8` give each rank one GCD
+  and 7 cores, `ranks = 2` four each; 3 ranks are refused. Each rank sees
+  its own GPUs only, so it uses its first device. The recipe starts its
+  ranks with `srun`.
 
 ## Restarts
 
