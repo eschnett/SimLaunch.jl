@@ -41,6 +41,7 @@ package: an update replaces them.
 | `trillium`, `trillium-gpu` | Trillium (Alliance / SciNet), its CPU and its GPU cluster |
 | `nibi` | Nibi (Alliance / SHARCNET) |
 | `fir` | Fir (Alliance / SFU) |
+| `frontier` | Frontier (OLCF), through a relay, not ssh: see [`[connect]`](#connect) |
 
 A cluster's profile describes the cluster, not you. What only you know is
 written there as a placeholder, a string in `<...>`: the directories for
@@ -131,14 +132,46 @@ the tables below. An unknown table is refused.
 
 ### `[connect]`
 
-Without this table the site is this machine.
+Without this table the site is this machine. A site is reached with ssh,
+through `host`, or through a relay, `relay`.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `host` | required | The host as `ssh` and `rsync` know it |
+| `host` | required for ssh | The host as `ssh` and `rsync` know it |
 | `via` | none | A second login node, reached from `host` with `ssh`, where commands run. Files still go to `host` |
 | `check` | none | A local command that tells whether the site can be reached without a new login. SimLaunch runs it first and stops if it fails |
-| `hint` | none | What to do when `check` fails; added to the message |
+| `hint` | none | What to do when `check` fails, or how to push a relay's bundles; added to the message |
+| `relay` | none | A site reached through a relay: this machine's end, a folder that Globus Connect Personal shares, such as `"~/frontier-relay"` |
+| `remote` | required with `relay` | The relay's folder on the site, an absolute path |
+
+**A relay** is for a site whose logins need a one-time code each and that
+the user does not open to an agent, such as Frontier. SimLaunch never runs
+a command there. Both ends of the relay have the folders `to-<site>/` and
+`from-<site>/`, which the user keeps in step with Globus (`push` copies the
+first to the site, `pull` the second back), and the site has a driver,
+`relay`, that SimLaunch's `templates/relay` is, with the site's folder and
+account filled in. SimLaunch puts it into `to-<site>/relay` when that copy
+differs; read it, push it and install it on the site as `~/bin/relay`.
+
+- `prepare`, `submit` and `cancel` write a bundle into `to-<site>/` and say
+  how to carry it: push, `relay submit <bundle>` on the site, which shows
+  every script and asks before it runs one, and pull. Every check that
+  `submit` makes runs on the site, in the bundle, before anything is
+  submitted. A `submit` bundle also prepares what is not prepared yet.
+- The jobs keep a report tree in `<remote>/from-<site>/simlaunch/`: each
+  run's SimWatch file and disk usage, the job logs, and each ended job's
+  list of files. `status`, `wait` and `usage` read its copy on this machine,
+  as the last pull brought it; `relay status` on the site writes the queue
+  for them, `from-<site>/queue.txt`.
+- The output stays on the site. `fetch` writes a list of the files it
+  wants for `globus transfer --batch` and prints the command; run again, it
+  moves what came into `simlaunch-data/`.
+- A relay site compiles on its login node only, so every kind of node has
+  the login node's architecture, `login_arch` in [`[julia]`](#julia).
+- `list`, `delete`, `resubmit`, `combine`, `after`, `check-restart` and
+  `usage --measure` do not work through a relay yet.
+
+PLAN.md, "Sites without ssh: the relay", has the design.
 
 ### `[paths]`
 
@@ -148,7 +181,9 @@ Without this table the site is this machine.
 | `scratch` | Where the studies' output goes: `<scratch>/<study>/`. Jobs write here |
 
 Both are required, and absolute on a remote site. A local site's may start
-with `~`.
+with `~`. On a relay site both are where the site's Globus collection can
+read them, and outside the relay's folders: what a job writes stays there
+until `fetch` asks for it.
 
 ### `[slurm]`
 
@@ -211,11 +246,12 @@ queues = [{ partition = "h200q", max_time = "24:00:00" }]
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `request` | required | The batch option for GPUs, with `%d` for their number: `"--gres=gpu:h200:%d"` |
+| `request` | required | The batch option for GPUs, with `%d` for their number: `"--gres=gpu:h200:%d"`. `""`: none, where a job gets whole nodes and a run takes its GPUs with `launch` |
 | `cores` | required | Cores per GPU |
 | `request_cores` | `true` | `false`: the site hands out the cores with the GPU; none are asked for |
 | `mem` | none | Memory per GPU, such as `"64G"`; without it none is asked for |
 | `max` | none | The most GPUs of a job |
+| `launch` | none | The command a run of a GPU job starts under, with `%d` for its GPUs and `%c` for their cores: Frontier's `"srun --nodes=1 --ntasks=1 --cpus-per-task=%c --gpus-per-task=%d --gpu-bind=closest"`. A run with MPI ranks is refused there |
 
 A queue belongs to one kind of node, and `--queue` names a queue of the
 job's kind. A partition that holds nodes of two kinds is listed with each,
@@ -237,6 +273,7 @@ first that fits, or the one it names.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `partition` | required | The Slurm partition |
+| `qos` | none | A Slurm QOS within the partition, such as Frontier's `debug`. The queue's name, as `--queue` gives it, is then the QOS |
 | `min_time`, `max_time` | none | The shortest and the longest job |
 | `max_nodes` | none | The most nodes of a job |
 | `min_gpus`, `max_gpus` | none | The fewest and the most GPUs of a job |

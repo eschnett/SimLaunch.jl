@@ -183,6 +183,7 @@ precompiles on the site.
   | --- | --- |
   | `cuda` | CUDA.jl, and its runtime, fetched during `prepare` |
   | `metal` | Metal.jl |
+  | `amdgpu` | AMDGPU.jl, which uses the site's ROCm (Frontier's profile loads `rocm/7.0.2`) |
   | `test` | the project's test dependencies: its `test/Project.toml` with its `[compat]` bounds, or its `[extras]` and test target |
   | `mpi` | MPI.jl, set to the run's recipe. Added by itself to a run with `mpi` |
 

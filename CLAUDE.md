@@ -100,6 +100,12 @@ user's profile directory (`~/.config/simlaunch/sites`); the tests use both.
   skill: check the connection first, and never open one that needs MFA.
 - Submitting a job, or anything else on a cluster, is visible to others: ask
   Erik first, each time.
+- Frontier is a relay site (PLAN.md, "Sites without ssh: the relay"): no
+  agent reaches it. SimLaunch writes bundles into `~/frontier-relay/to-frontier/`;
+  Erik pushes them, runs them on Frontier and pulls. Never run
+  `frontier-relay` or `globus` yourself. `templates/relay` is the driver he
+  installs there: a change to it is reviewed by him, and a bundle names the
+  driver version it needs. The tests run it with a fake relay.
 
 ## Repository
 

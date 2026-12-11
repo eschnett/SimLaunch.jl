@@ -1,0 +1,57 @@
+# Frontier (OLCF, Oak Ridge National Laboratory): reached through a relay,
+# not ssh, since every login needs a one-time code. SimLaunch writes bundles
+# into the relay; you push them with Globus, run `relay submit <bundle>` on
+# Frontier, and pull what comes back (PLAN.md, "Sites without ssh: the relay";
+# SITES.md, "[connect]").
+# From the OLCF Frontier user guide, read on 2026-12-10; the relay and an
+# MI250X ran TreeAMR's GPU tests that day, by hand.
+name = "frontier"
+
+# The entries in <...> are yours to give, in a profile of your own that starts
+# with `base = "frontier"`: see SITES.md.
+[connect]
+relay = "<this machine's end of the relay, a folder that Globus Connect Personal shares, such as ~/frontier-relay>"
+remote = "<the relay's folder on Orion, such as /lustre/orion/PROJ/scratch/USER/relay>"
+hint = "frontier-relay push"
+
+[paths]
+# On Orion, which the OLCF DTN Globus collection reads, and which purges files
+# older than 90 days: fetch what is to be kept.
+code = "<a directory for the studies' sources, such as /lustre/orion/PROJ/scratch/USER/simlaunch/studies>"
+scratch = "<a directory for the runs' output, such as /lustre/orion/PROJ/scratch/USER/simlaunch/output>"
+
+[slurm]
+account = "<your OLCF project, such as ABC123>"
+
+# One kind of node: one 64-core AMD "Optimized 3rd Gen EPYC", of which the
+# default core specialization (-S 8) leaves 56, 512 GB, and 4 MI250X, which
+# are 8 GCDs of 64 GB that Slurm and ROCm count as GPUs. A job gets whole
+# nodes: the guide's batch script asks for no GPUs, and a run takes its GCDs
+# from an srun step, 7 cores each, each GCD bound to the cores next to it.
+[[slurm.nodes]]
+name = "mi250x"
+gpus = { request = "", cores = 7, request_cores = false, max = 8, launch = "srun --nodes=1 --ntasks=1 --cpus-per-task=%c --gpus-per-task=%d --gpu-bind=closest" }
+arch = "zen3"
+queues = [                             # in the order of preference
+  # a QOS of batch: one job per user, waiting or running; no production work, no chains
+  { partition = "batch", qos = "debug", max_time = "2:00:00", one_at_a_time = true, chain = false },
+  # batch's smallest bin, 1 to 91 nodes; larger jobs get longer limits, not described here
+  { partition = "batch", max_time = "2:00:00", max_nodes = 91 },
+  { partition = "extended", max_time = "24:00:00", max_nodes = 64 },
+]
+
+# The login nodes are Zen 3 too (login08: EPYC 7763, 2026-12-11), so they
+# compile for the compute nodes, for Zen 3 by name. A relay site compiles on
+# its login node only. Each prepare.log names the login node's CPU.
+[arch]
+zen3 = "znver3"
+
+[julia]
+bin = "~/.juliaup/bin/julia"
+modules = ["rocm/7.0.2"]               # AMDGPU.jl uses the system's ROCm
+login_arch = "zen3"
+precompile_tasks = 8                   # login nodes are shared
+compute_internet = false               # not said in the guide: prepare fetches everything, and jobs run offline
+
+[env]
+JULIA_PKG_OFFLINE = "true"

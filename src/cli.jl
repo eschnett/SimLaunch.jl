@@ -115,7 +115,10 @@ end
 
 "Seconds between two looks at the queue: `--poll`, or 20 on a cluster and 2 on this machine."
 function poll_seconds(options)
-    haskey(options, "poll") || return islocal(load_site(need(options, "site"))) ? 2 : 20
+    if !haskey(options, "poll")
+        s = load_site(need(options, "site"))
+        return islocal(s) ? 2 : isrelay(s) ? 60 : 20        # through a relay, news comes with a pull
+    end
     seconds = tryparse(Float64, options["poll"])
     seconds !== nothing && seconds > 0 || fail("--poll takes a number of seconds")
     return seconds
@@ -178,6 +181,9 @@ function command(args)
         kw = (; site = need(opt, "site"), queue = get(opt, "queue", nothing), only_runs = get(opt, "run", String[]), chain)
         dry = get(opt, "dry-run", false)
         dry && haskey(opt, "wait") && fail("--wait and --dry-run exclude each other")
+        haskey(opt, "wait") && isrelay(load_site(kw.site)) &&
+            fail("site $(kw.site) is reached through a relay: the job is not submitted when `submit` ends. ",
+                 "Run `simlaunch wait` once the bundle has run and been pulled")
         cmd == "submit" ? submit(pos[1], pos[2]; kw..., dry_run = dry) : resubmit(pos[1], pos[2]; kw...)
         if haskey(opt, "wait")
             wait_spec(pos[1], pos[2]; site = kw.site, only_runs = kw.only_runs, poll = poll_seconds(opt)) || return NOT_FINISHED

@@ -1,0 +1,13 @@
+#!/bin/bash
+# A stand-in for sacct in the tests: `sacct -X -j ID,ID --format=...` prints
+# each job's ID, name and whether it is running or has ended.
+ids=
+while [ $# -gt 0 ]; do
+    case $1 in -j) ids=$2; shift ;; esac
+    shift
+done
+echo "JobID JobName State"
+for n in ${ids//,/ }; do
+    if kill -0 "$(cat "$FAKESLURM/$n.pid" 2>/dev/null)" 2>/dev/null; then s=RUNNING; else s=COMPLETED; fi
+    echo "$n $(cat "$FAKESLURM/$n.name" 2>/dev/null) $s"
+done

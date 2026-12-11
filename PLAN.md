@@ -20,6 +20,7 @@ run where.
 - [Job specs and generated scripts](#job-specs-and-generated-scripts)
 - [Submit, status, fetch and restarts](#submit-status-fetch-and-restarts)
 - [Immutable outputs and restarts](#immutable-outputs-and-restarts)
+- [Sites without ssh: the relay](#sites-without-ssh-the-relay)
 - [A session with the tool](#a-session-with-the-tool)
 - [Implementation](#implementation)
 - [Migrating the existing scripts](#migrating-the-existing-scripts)
@@ -31,8 +32,9 @@ run where.
 ## Summary
 
 SimLaunch is one small command-line tool, `simlaunch`, that takes a Julia
-project from the laptop to any of six sites and back: `local`, `symmetry`,
-`nibi`, `fir`, `trillium` (CPU) and `trillium-gpu`. It copies an immutable snapshot
+project from the laptop to any of seven sites and back: `local`, `symmetry`,
+`nibi`, `fir`, `trillium` (CPU), `trillium-gpu` and, through a relay,
+`frontier`. It copies an immutable snapshot
 of every modified package, instantiates and precompiles in the right place,
 generates the batch script from a short job spec and a site profile, submits
 it with SimWatch, and fetches the results.
@@ -97,7 +99,9 @@ principle here, on purpose and with its reason.
 5. **The laptop keeps the record; a site keeps plain files.** Nothing on a
    cluster has to be installed or kept running. Generated scripts are plain
    bash, for bash 3.2 too, and run without SimLaunch. There is no daemon
-   and no database.
+   and no database. The one exception is a relay site's driver, one bash
+   script that the user installs and runs by hand
+   ([Sites without ssh: the relay](#sites-without-ssh-the-relay)).
 6. **Refuse, never guess, never ignore.** A key that is not implemented is
    refused by name. A job a site cannot hold is refused before it reaches
    the queue, with the reason and the way out. Where something is left out
@@ -1250,6 +1254,234 @@ CSVs, no read-only step, and requeue under the same job ID with
 spec. TreeGeneralizedHarmonic's three checkpointing drivers use it until
 they are converted, all three together, in that repository.
 
+## Sites without ssh: the relay
+
+Every site so far is reached with `ssh` and `rsync` through a connection the
+user opened. OLCF's Frontier cannot be: its logins need a one-time code
+each, and the user does not hand a shell on it to an agent. Files can reach
+it, though, through Globus, and a person can run one command there. A
+**relay site** is a site that SimLaunch reaches that way: it never runs a
+command there itself; it writes what it would have run into a **bundle**,
+the user carries the bundle over and runs it, and what comes back is read
+from a local copy. `prepare`, `submit`, `status`, `wait`, `fetch` and
+`cancel` work for such a site; the rest refuse it by name until they are
+needed.
+
+**What exists** (built for TreeAMR on 2026-12-10, outside SimLaunch, and
+used to run its GPU tests on an MI250X):
+
+- two folders on each side, named for the direction files travel:
+  `~/frontier-relay/{to-frontier,from-frontier}` on the laptop and
+  `<relay root>/{to-frontier,from-frontier}` on Orion. Globus Connect
+  Personal shares only `~/frontier-relay`;
+- `frontier-relay` on the laptop: `bundle DIR` packs a directory as
+  `to-frontier/NAME.tar.gz` with its `.sha256`; `push`, `pull` and `sync` are
+  Globus transfers with `--sync-level checksum`, which copy what is new or
+  changed and delete nothing; `timers` makes Globus push and pull every 15
+  minutes. The user runs them, under their own Globus login;
+- `relay` on Frontier, in the user's `~/bin`: `relay submit NAME` checks the
+  checksum, refuses entries outside `NAME/`, `..` and links, unpacks to
+  `<relay root>/studies/NAME`, shows `MANIFEST`, `prepare.sh` and
+  `jobs/*.sbatch` with `cat -v`, asks, runs `prepare.sh` in a login shell
+  (log to `from-frontier/NAME/prepare.log`), submits each script with the
+  project's account and records the job IDs in
+  `from-frontier/NAME/submitted.txt`. `relay status` writes `sacct`'s view
+  into `from-frontier/NAME/status.txt`; `relay cancel NAME` cancels after
+  asking.
+
+Nothing runs on Frontier that the user has not seen and confirmed, and the
+relay holds no credentials. SimLaunch keeps it that way: it writes bundles,
+transfer lists and reads what came back, and never runs `frontier-relay` or
+Globus itself.
+
+**Where things are.** Three places on Frontier, and their counterparts on
+the laptop:
+
+| On Frontier | What | On the laptop |
+| --- | --- | --- |
+| `paths.code`, on Orion | snapshots, environments, compiled caches, batch scripts | nothing |
+| `paths.scratch`, on Orion, outside the relay | the runs' output: job directories, checkpoints | what `fetch` asked for, in `simlaunch-data/` |
+| `<remote>/from-<site>/simlaunch/`, the **report tree** | what the laptop reads: the runs' SimWatch and disk-usage files, the job logs, each ended job's list of files, the answers of bundles | its copy as of the last pull, under `<relay>/from-<site>/simlaunch/` |
+
+Output is never copied on Frontier, and a pull brings only the small report
+tree, whatever the runs write. A run of many GB costs nothing on the
+laptop until its files are fetched, and then only the files asked for.
+
+**The profile.** A relay site is a Slurm site whose `[connect]` names a
+relay instead of a host:
+
+```toml
+[connect]
+relay = "~/frontier-relay"                      # this machine's end
+remote = "/lustre/orion/PROJ/scratch/USER/relay"  # the site's end
+hint = "frontier-relay push; on Frontier: relay submit <bundle>; frontier-relay pull"
+```
+
+The folders are `to-<site>` and `from-<site>` on both ends. `paths.code` and
+`paths.scratch` are anywhere the site's Globus collection can read; on
+Frontier both are on Orion, beside the relay.
+
+**The report tree.** A job on a relay site keeps a copy of each run's small
+files in the report tree, `<report>/<study>/<run>/`: `simwatch.toml`,
+`diskusage.toml` and `.simlaunch-job`, copied each time the job writes them,
+so every minute while a run runs. Slurm's log of the job goes there directly
+(`--output=<report>/<study>/logs/<spec>-%j.out`); it is small, and it ends
+with every run's output, as on every site. When a job ends, its exit trap
+writes the list of its directory's files with their sizes beside the copies,
+`files-<jobdir>.txt`, where it measures the directory for `diskusage.toml`
+now; a job killed before its trap is listed by its successor, as it is
+measured. This is a few lines in `templates/job_helpers.sh`, switched on by
+a variable, `REPORT`, that only a relay site's scripts set. A site reached
+with ssh writes no report tree.
+
+**Commands that write become bundles.** On an ssh site a command runs a
+mixture of three kinds of remote step; on a relay site each kind goes
+somewhere else:
+
+| Step | Examples | On a relay site |
+| --- | --- | --- |
+| Something done there | copy the snapshot, write the tools and scripts, run the prepare script, `sbatch`, `--queued` | a step of the bundle |
+| A check that may refuse | the site's copy is the snapshot; the study is prepared for the spec; the script's name is free; a debug queue is free; a spec with checkpoints has no job queued | done on Frontier, in the bundle, before anything is submitted. A refusal ends the bundle with its message in `prepare.log`, and nothing is submitted |
+| An answer the laptop needs | job IDs; the resolved manifests; the `prepared` lines; the queue | written into the report tree, read after a pull |
+
+The site's copy is compared with the snapshot as now, by `cksum`: the
+bundle carries the laptop's list of sums, and its script compares the copy
+on Orion with it before it copies anything.
+
+One command makes one bundle, named `<study>-<spec>-<time>` (`prepare`:
+`<study>-prepare-<time>`), packed as `frontier-relay bundle` packs one, into
+`to-<site>/`. Its contents:
+
+```
+<bundle>/
+  RELAY           the driver version it needs: 2
+  MANIFEST        what it does, the jobs, the queue, the node-hours at most
+  prepare.sh      the site step: check, copy, prepare, check again
+  study/          the snapshot, as prepare would rsync it
+  tools/          SimLaunch's tools
+  batch/          the generated batch scripts, as `submit` would write them
+  jobs.list       which scripts to submit, in order, with dependencies
+  after-submit.sh the `--queued` step, given the job IDs
+```
+
+- `prepare` makes a bundle without jobs: copy, the generated prepare script,
+  and the manifests and `prepared` files copied into
+  `<report>/<study>/.simlaunch/`. Run again after the pull, it reads them
+  there, reports the versions as now, and says whether the study is
+  prepared, so that a second bundle is not needed.
+- `submit` always includes the prepare step, which does nothing when every
+  combination is prepared already: one round trip instead of two. A chain
+  (`--chain N`) is N entries of `jobs.list`, each `afterany` the one before.
+  `--wait` is refused: the job has not been submitted when the command
+  ends.
+- `cancel` makes a bundle without jobs whose site step does what `cancel`
+  does now: marks the runs, cancels the spec's jobs (found by their name in
+  `squeue`), waits for them to leave the queue and marks again.
+- `submit` and `prepare` print the bundle's name and the three steps that
+  carry it: `frontier-relay push`, `relay submit <bundle>` on Frontier,
+  `frontier-relay pull`.
+
+**Commands that read use the report tree.** `status` and `wait` read it as
+they read a site's scratch root now, and `simwatch <report tree>` shows the
+runs on the laptop. `usage` adds up its `diskusage.toml` files; `--measure`
+is refused. The queue is the one thing the jobs do not report: `relay
+status` writes `squeue`'s view of the user's jobs, with its time, to
+`from-<site>/queue.txt`, and a run that says queued or running is `lost` only
+when that file is newer than the run's own last update. `status` says how
+old the report tree and the queue are, and lists the bundles in `to-<site>/`
+that have not been submitted. `wait` polls the report tree, every minute by
+default, so it ends once pulls bring the runs' last state, by hand or by
+the Globus timers. For a run that did not finish it prints the end of its
+job's log, which holds the run's output.
+
+**Fetch is a Globus transfer of named files.** `simlaunch fetch --site
+frontier` chooses files from the ended jobs' lists by the rules it has now:
+no `ck/` without `--with-checkpoints`, nothing above `--max-size` (100 MB),
+only the runs `--run` names. It writes a Globus batch file of source and
+destination paths, from the scratch root to `<relay>/fetched/<study>/`, and
+prints the one command that runs it, `frontier-relay fetch <file>`. Run
+again, it moves what has landed into `simlaunch-data/<study>/<site>/`, with
+the job logs, the snapshot's record and the manifests as now, and names
+what is still missing. A transfer with `--sync-level checksum` moves only
+what the laptop lacks, so the same command can be run again after a
+failure. A job that has not ended has no list yet, and its files are not
+fetched; an ssh site can fetch them. `frontier-relay` gets the subcommand
+`fetch FILE`, a `globus transfer --batch` from the site's collection to the
+laptop's that waits, as `pull` does; it stays the user's script.
+
+**Precompiling.** A relay site compiles on its login node only: a profile
+whose GPU or CPU nodes have another architecture than `login_arch` is
+refused, since a precompile job and its lock need answers within one
+command. Frontier's login nodes are "similar in terms of hardware" to the
+compute nodes (the user guide): login08 is an EPYC 7763, Zen 3 as the
+compute nodes' CPU is (the first bundle's `prepare.log`, 2026-12-11). The
+profile names one architecture, `znver3`, for both, so that what the login
+node compiles is code the compute nodes run, and every `prepare.log`
+records the login node's CPU.
+
+**The driver, version 2.** The driver moves into SimLaunch as
+`templates/relay`, versioned, since SimLaunch's bundles depend on it. Its
+changes over the first version:
+
+- `jobs.list`: lines `<label> <script> [<dependency>]`, the dependency
+  `afterok:<label>` or `afterany:<label>`, so that a chain is submitted in
+  order. A bundle without it is submitted as before, `jobs/*.sbatch` in name
+  order;
+- `after-submit.sh`, run after the last `sbatch` with the job IDs as its
+  arguments, in `jobs.list`'s order: SimLaunch's `--queued` step;
+- a bundle with `prepare.sh` and no jobs is accepted: `prepare` and
+  `cancel`;
+- `--output` is given only to a script that names none: SimLaunch's jobs
+  log into the report tree;
+- `relay status` also writes `from-<site>/queue.txt`;
+- `RELAY` in a bundle names the version it needs, and an older driver is
+  refused by name. A driver of version 1 refuses a SimLaunch bundle anyway,
+  since its scripts are in `batch/`, not `jobs/`.
+
+SimLaunch puts the driver into `to-<site>/relay` when that copy differs from
+its own; the user reviews it and installs it on Frontier by hand.
+
+**Frontier's profile.** `sites/frontier.toml`, with the account and the
+directories as placeholders, from the OLCF Frontier user guide:
+
+- one kind of node, `mi250x`: 8 GCDs, 7 cores each (the default core
+  specialization, `-S 8`, leaves 56 of 64), 512 GB. Nodes are whole; the
+  guide's batch script asks for none of its GPUs, and a run gets its GCDs
+  from an `srun` step, `--gpus-per-task` and `--gpu-bind=closest`, as the
+  two bundles of 2026-12-10 did. A GPU kind's `gpus` gets two new keys:
+  `request = ""` for a site that gives whole nodes, and `launch`, the
+  command a run of such a job starts under, with `%d` for its GPUs and
+  `%c` for their cores;
+- queues: the `debug` QOS of `batch` (`-q debug`, 2 hours, one job per user
+  in any state, no chains) first, then `batch` (1 to 91 nodes, 2 hours),
+  then `extended` (24 hours, 64 nodes). A queue gets a key `qos`; its name,
+  as `--queue` gives it, is the QOS where there is one;
+- `bin = "~/.juliaup/bin/julia"`, `modules = ["rocm/7.0.2"]`, an
+  environment kind `amdgpu` (AMDGPU.jl), and no MPI recipe yet;
+- the GPU line of a job's log asks `rocm-smi` where `nvidia-smi` is absent.
+
+Orion purges files older than 90 days. Since every `submit` bundle carries
+the snapshot and the prepare step, it copies and compiles again what a purge
+took. A cache purged while its `prepared` line stayed makes the job stop at
+its precompile check, as on any site. Output is purged too: fetch what is to
+be kept.
+
+**Tests.** A fake relay: local folders for the two ends and for the scratch
+root, a copy for a push, a pull and a fetch's transfer, and the driver run
+with `sbatch`, `squeue`, `sacct` and `scancel` from `test/fakeslurm`, its
+question answered on its input. A spec is prepared, submitted, pulled,
+watched to the end and fetched by name, a chain keeps its order, a refusal
+on the site submits nothing, and a cancel bundle marks its runs.
+
+**Open:**
+
+- MPI on Frontier: Cray MPICH under `srun`, perhaps through mpi_abi_wrapper,
+  with `MPICH_GPU_SUPPORT_ENABLED=1` for device buffers;
+- `delete`, `usage --measure`, `resubmit` and `list` through the relay;
+- fetched copies stay in `<relay>/fetched/` only until they are moved, but
+  the report tree grows on both ends, since a pull deletes nothing; clearing
+  it is the user's step.
+
 ## A session with the tool
 
 The S1 sweep from start to finish, as it would have gone on 2026-11-15 with
@@ -1660,3 +1892,9 @@ and for clusters that are down.
 - [x] **Disk usage in SimWatch.** `simlaunch usage` is where it is asked
   for. SimWatch gets a `diskusage` key with what is known when a job ends,
   not a live measurement.
+- [ ] **Frontier through the relay.** The design in
+  [Sites without ssh: the relay](#sites-without-ssh-the-relay): bundles
+  for the commands that write, the mirror for those that read, the driver's
+  second version in `templates/relay`, and `sites/frontier.toml`. Done when
+  the fake relay runs a spec end to end in the tests, and TreeAMR's GPU
+  tests have run on Frontier from a SimLaunch bundle.

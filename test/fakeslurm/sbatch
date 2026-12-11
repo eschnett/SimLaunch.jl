@@ -1,11 +1,15 @@
 #!/bin/bash
 # A stand-in for sbatch in the tests: starts the script in the background
 # with a job ID, at once or after the job named by --dependency=afterany:ID
-# has ended, and writes its output where --output says.
+# (or afterok:ID) has ended, and writes its output where the script's
+# --output says. Records the job's name, partition, QOS and dependency.
 script="${@: -1}"
 after=
 for arg in "$@"; do
-    case $arg in --dependency=afterany:*) after=${arg#--dependency=afterany:} ;; esac
+    case $arg in
+        --dependency=afterany:*) after=${arg#--dependency=afterany:} ;;
+        --dependency=afterok:*) after=${arg#--dependency=afterok:} ;;
+    esac
 done
 mkdir -p "$FAKESLURM"
 n=$(( $(cat "$FAKESLURM/counter" 2>/dev/null || echo 1000) + 1 ))
@@ -13,8 +17,11 @@ echo "$n" > "$FAKESLURM/counter"
 out=$(sed -n 's/^#SBATCH --output=//p' "$script" | sed "s/%j/$n/")
 name=$(sed -n 's/^#SBATCH --job-name=//p' "$script")
 partition=$(sed -n 's/^#SBATCH --partition=//p' "$script")
+qos=$(sed -n 's/^#SBATCH --qos=//p' "$script")
 echo "$name" > "$FAKESLURM/$n.name"
 echo "$partition" > "$FAKESLURM/$n.partition"
+echo "$qos" > "$FAKESLURM/$n.qos"
+echo "$after" > "$FAKESLURM/$n.after"
 (
     if [ -n "$after" ]; then
         while kill -0 "$(cat "$FAKESLURM/$after.pid" 2>/dev/null)" 2>/dev/null; do sleep 0.2; done
