@@ -71,6 +71,7 @@ function status(studies; site = nothing, io::IO = stdout)
     rows = NamedTuple[]
     for study in studies, s in study_sites(study; site)
         check_connection(s)
+        isrelay(s) && collect_manifests(s, study)    # what a bundle resolved, for `fetch` and the other commands
         s = relay_view(s)                            # a relay site: its report tree, as the last pull brought it
         known = Set(first.(queued_jobs(s)))
         when, _ = s.mirror ? relay_queue(s) : (nothing, nothing)
@@ -117,7 +118,7 @@ function fetch(study::AbstractString; site = nothing, runs = String[], with_chec
     if site !== nothing && isrelay(load_site(site))
         s = load_site(site)
         check_connection(s)
-        return [relay_fetch(study, s, root; runs, with_checkpoints, max_size, io)]
+        return [relay_fetch(study, s, root; runs, with_checkpoints, max_size, to, io)]
     end
     # every site is asked first, so that a name no site has stops before anything is copied
     all_sites = study_sites(study; site)

@@ -1659,6 +1659,15 @@ Milestones 1 to 3 of the plan's four are implemented.
     recipes, each rank on its NUMA domain; two MPI ranks with one H200
     each, under MPICH_jll and under HPC-X with device buffers; and TreeAMR's
     nested benchmark for two variants on one node.
+  - `frontier`, through the relay: TreeAMR's GPU tests (`gpu_tests`, gate
+    tier, on the device only) in Float64 and Float32 on one MI250X GCD of
+    frontier06554 (EPYC 7A53), job 6156150 in the `debug` QOS, 2026-12-11.
+    Both passed (1040 and 1036 tests, 400 s and 414 s). The bundle's
+    prepare step compiled on login08 (EPYC 7763) for `znver3`, `status`
+    read the runs from the report tree, and `fetch` brought the four output
+    files with one Globus transfer. Found and fixed: the second `fetch`'s
+    hint left out `--to`, and a study prepared within its `submit` bundle
+    came back without its manifests.
   - `local`: the one run of S1's sweep that fits into the laptop's memory.
 - Tested on the laptop only, with stand-ins for `sbatch`, `squeue` and
   `scancel`: a precompile lock that is held or stale, a pre-empted job that
@@ -1892,9 +1901,10 @@ and for clusters that are down.
 - [x] **Disk usage in SimWatch.** `simlaunch usage` is where it is asked
   for. SimWatch gets a `diskusage` key with what is known when a job ends,
   not a live measurement.
-- [ ] **Frontier through the relay.** The design in
+- [x] **Frontier through the relay.** The design in
   [Sites without ssh: the relay](#sites-without-ssh-the-relay): bundles
-  for the commands that write, the mirror for those that read, the driver's
-  second version in `templates/relay`, and `sites/frontier.toml`. Done when
-  the fake relay runs a spec end to end in the tests, and TreeAMR's GPU
-  tests have run on Frontier from a SimLaunch bundle.
+  for the commands that write, the report tree for those that read, the
+  driver's second version in `templates/relay`, and `sites/frontier.toml`.
+  Done on 2026-12-11: the fake relay runs a spec end to end in the tests,
+  and TreeAMR's GPU tests ran on Frontier from a SimLaunch bundle and were
+  fetched by a Globus transfer list ("What has run where").

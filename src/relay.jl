@@ -268,6 +268,22 @@ function reported_prepared(site::Site, study, needed)
     end
 end
 
+"""
+Copy every manifest the site resolved, as the report tree holds them, into
+the laptop's store, where `fetch` and the version report find them. A study
+prepared within a `submit` bundle has had no `prepare` on the laptop to do
+it.
+"""
+function collect_manifests(site::Site, study)
+    dir = joinpath(reported(site, study), "manifests")
+    isdir(dir) || return
+    store = mkpath(joinpath(manifest_store(study), site.name))
+    for f in readdir(dir)
+        endswith(f, ".toml") && cp(joinpath(dir, f), joinpath(store, f); force = true)
+    end
+    return
+end
+
 "Copy the manifests the site resolved from the report tree into the laptop's store; false if it holds none."
 function copy_reported_manifest(site::Site, study, envdir, mine)
     src = joinpath(reported(site, study), "manifests", replace(envdir, "/" => "--") * ".toml")
@@ -495,7 +511,8 @@ end
 report tree's files, and write a Globus transfer list for the files the
 ended jobs listed that are still missing here. Returns the directory written.
 """
-function relay_fetch(study, s::Site, root; runs = String[], with_checkpoints = false, max_size = "100M", io::IO = stdout)
+function relay_fetch(study, s::Site, root; runs = String[], with_checkpoints = false, max_size = "100M", to = nothing,
+                     io::IO = stdout)
     v = relay_view(s)
     limit = size_bytes(max_size)
     dest = mkpath(joinpath(root, s.name))
@@ -515,6 +532,7 @@ function relay_fetch(study, s::Site, root; runs = String[], with_checkpoints = f
             fail("copying the report tree of $study failed (rsync's message is above)")
     end
     cp(joinpath(cache_root(), study, "snapshot.toml"), joinpath(dest, "snapshot.toml"); force = true)
+    collect_manifests(s, study)
     store = joinpath(manifest_store(study), s.name)
     if isdir(store)
         for f in readdir(store)
@@ -574,6 +592,10 @@ function relay_fetch(study, s::Site, root; runs = String[], with_checkpoints = f
     println(io, "$(s.name): $(length(want)) file$(length(want) == 1 ? "" : "s"), $(kb_string(cld(total, 1024))), ",
             "are still to come; the transfer list is $list")
     println(io, "next: frontier-relay fetch $list")
-    println(io, "then `simlaunch fetch $study --site $(s.name)` again moves them into $dest")
+    # the same command again, with what chose the files and where they go
+    again = ["simlaunch fetch $study --site $(s.name)"; ["--run $(q(r))" for r in runs];
+             with_checkpoints ? ["--with-checkpoints"] : String[]; max_size == "100M" ? String[] : ["--max-size $max_size"];
+             to === nothing ? String[] : ["--to $(q(to))"]]
+    println(io, "then `$(join(again, " "))` again moves them into $dest")
     return dest
 end

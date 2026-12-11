@@ -1612,9 +1612,13 @@ end
 
             # fetch: a transfer list of the files the jobs listed, then the files moved into place
             data = joinpath(root, "rdata")
+            # a study prepared within a submit bundle: the manifests come from the report tree
+            rm(joinpath(SimLaunch.manifest_store("rtoy"), "relaysite"); recursive = true)
             fetch("rtoy"; site = "relaysite", to = data, io = out)
-            m = match(r"next: frontier-relay fetch (\S+)", String(take!(out)))
+            text = String(take!(out))
+            m = match(r"next: frontier-relay fetch (\S+)", text)
             @test m !== nothing
+            @test occursin("then `simlaunch fetch rtoy --site relaysite --to $data` again", text)
             for l in readlines(m[1])                                         # Globus, by hand
                 startswith(l, "#") && continue
                 src, dst = Base.shell_split(l)
