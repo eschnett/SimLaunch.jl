@@ -609,7 +609,7 @@ end
                 @test script == read(reference, String)
                 @test success(`bash -n $reference`)
                 prep = SimLaunch.prepare_script(frontier, "toy", combos(j))
-                @test occursin("tools/set_mpi.jl system 'mpiexec = \"srun\"\nvendor = \"cray\"\n'", prep)
+                @test occursin("--startup-file=no --compiled-modules=no --project=\"\$CODE\"/envs/default-test+amdgpu+mpi-cray \"\$CODE\"/tools/set_mpi.jl system 'mpiexec = \"srun\"\nvendor = \"cray\"\n'", prep)
                 @test occursin("Get_library_version", prep)
                 @test_throws "8 ranks cannot share the job's 4 GPUs evenly" onfrontier(replace(ranked, "gpus = 8" => "gpus = 4"))
                 @test_throws "3 ranks cannot share the job's 8 GPUs evenly" onfrontier(replace(ranked, "ranks = 2" => "ranks = 3"))

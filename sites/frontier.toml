@@ -63,9 +63,12 @@ default = "cray"                       # for a run that names no recipe
 # Cray MPICH of the default programming environment, as MPI.jl's
 # configuration page says for a Cray system: MPIPreferences reads the library,
 # its ABI and the GTL that reads device memory from `cc --cray-print-opts=all`
-# on the login node. Not run on Frontier yet: the first bundle checks the ABI
-# it records (prepare.log), that juliaup's Julia loads the library, and that
-# device buffers pass.
+# on the login node. On 2026-12-11 juliaup's Julia 1.13.5 loaded it on
+# login08 and MPIPreferences found Cray MPICH 9.1.0 (ANL base 4.3.0a1),
+# libmpi_cray.so, with MPICH's ABI, and libmpi_gtl_hsa.so to preload. In
+# job 6158743 TreeAMR's ranks exchanged host buffers correctly at 2, 4 and 8
+# ranks; device buffers handed to MPI gave wrong values, with GPU IPC on or
+# off and with OLCF's HSA settings (job 6159908; PLAN.md).
 [mpi.cray]
 binary = "system"
 modules = ["craype-accel-amd-gfx90a"]  # after rocm: puts the GTL, libmpi_gtl_hsa, into the PE's options
