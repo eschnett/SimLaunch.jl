@@ -108,7 +108,8 @@ account = "def-NAME"
 Frontier (OLCF) comes too, reached through a relay instead of ssh, since
 every login there needs a one-time code: SimLaunch writes bundles that you
 carry over with Globus and run there with a reviewed script, and reads what
-comes back ([`SITES.md`](SITES.md#connect)). It has not run there yet.
+comes back ([`SITES.md`](SITES.md#connect)). TreeAMR's GPU tests have run
+there this way.
 
 A profile for another cluster goes into the same directory.
 [`SITES.md`](SITES.md) is the reference: where profiles are looked for,
