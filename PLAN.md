@@ -1564,10 +1564,60 @@ cause, and no setting of the recipe tried fixes it. What is left lies
 between TreeAMR, MPI.jl's AMDGPU extension and the GTL: how a buffer that
 is a view of a device array reaches MPI as a pointer, whether the GTL
 recognizes AMDGPU.jl's allocations as device memory, and stream order.
-A small MPI.jl reproducer on Frontier, without TreeAMR, would tell. Until
-then a TreeAMR run on Frontier stages through host mirrors
-(`deviceaware = false`), which is right at 2, 4 and 8 ranks; the recipe
-keeps `MPICH_GPU_SUPPORT_ENABLED=1`, which the staged path does not use.
+A small MPI.jl reproducer on Frontier, without TreeAMR, would tell.
+
+*The reproducer* (`~/src/jl/AMDGPUMPIRepro`, MPI.jl and AMDGPU.jl 2.8.0
+only, through this recipe) found the cause, and it is TreeAMR's, not the
+recipe's. Its first bundle (study `amdgpu-mpi-repro-2`, job 6160394,
+frontier07918) passed every case, element by element, at 2 and 8 ranks,
+with GPU IPC on and off:
+- **Allocations:** AMDGPU.jl's pool (reused and fresh), pools with and
+  without an export handle type, `hipMalloc` and fine-grained memory.
+- **Buffers and writers:** views at an offset, and buffers written by a
+  kernel or from the host.
+- **Readers:** a kernel or `hipMemcpy`.
+- **Calls and partners:** `Isend`/`Irecv!` and `Send`/`Recv!`, one
+  partner or all, and the host-staged control.
+
+So Cray MPICH 9.1.0, its GTL and MPI.jl's AMDGPU extension move device
+buffers correctly once they hold their data. HIP and HSA call every one of those
+allocations device memory, so the pool problem reported with ROCm 7.1 and
+later (AMDGPU.jl #1207, fixed in 2.11) does not arise with `rocm/7.0.2`, and
+the CPU reads and writes MI250X memory coherently through a device pointer.
+
+What breaks is the order TreeAMR uses (`send_stages!` in `src/ghosts.jl`).
+A stage's first exchange makes its buffers with `new_stagebuffer`, which
+allocates and zeroes them with `fill!`. That is asynchronous on the
+task's stream: a GPUArrays kernel for `Float64`, `hipMemsetD32Async` for
+`Float32`. TreeAMR then posts `irecv` into the device buffer at once, before
+any `synchronize`. MPI writes a message that is already there outside the
+stream, and the pending fill lands after it and zeroes the ghosts. The
+second bundle (study `amdgpu-mpi-repro-3`, job 6160439) did just that:
+- **Race:** a peer that is ahead, and a new receive buffer filled on the
+  stream but not synchronized. Every element came back as the fill value,
+  in nearly every round, at 2 and 8 ranks, with IPC on and off, also
+  without other work on the stream.
+- **Fix:** the same with a `synchronize` before posting the receive passed
+  all 48 lines.
+
+Host mirrors hide the race, since there the device buffer is written by a
+`copyto!` ordered after the fill on the stream. It also explains why the
+wrong lines followed regrids, which make new stage buffers, and why their
+number moved with the GPU IPC settings, which change the timing. CUDA has
+the same hazard, as CUDA.jl's `fill!` is asynchronous too, and passed by
+timing alone.
+
+The fix is TreeAMR's: synchronize the backend after making new stage
+buffers and before posting receives into them. That means once in
+`send_stages!` after the `stagebuffers` loop, or in `new_stagebuffer`
+after its `fill!`. Any device buffer TreeAMR allocates and hands to MPI
+before a synchronize, as `glue_buffers!` (`src/glue.jl`) does, needs the
+same: a stream-ordered allocation is only safe for work after it on that
+stream. TreeAMR's branch `eschnett-claude/device-recv-sync` synchronizes in
+all three places. With it, TreeAMR's acceptance run passed on Frontier through
+host mirrors and with device buffers, at 2, 4 and 8 ranks, in `Float64` and
+`Float32` (study `treeamr-frontier-4`, job 6160847, 23 minutes). The recipe
+needs no change and keeps `MPICH_GPU_SUPPORT_ENABLED=1`.
 
 *Several nodes* come later: a GPU job is one node now, and Frontier's
 whole nodes would make `resources = { gpus = 16 }` two of them.
@@ -1595,11 +1645,10 @@ on the site submits nothing, and a cancel bundle marks its runs.
 
 **Open:**
 
-- MPI on Frontier: through host mirrors it is right; device buffers handed
-  to Cray MPICH give wrong values, with GPU IPC on or off ("Filling a
-  Frontier node" above): a reproducer with MPI.jl and AMDGPU.jl alone is
-  next, outside SimLaunch. Runs side by side on a node have not run there
-  yet; several GPU nodes in one job;
+- MPI on Frontier is done: the recipe is right with host mirrors and with
+  device buffers, and TreeAMR's acceptance run passes both ways with its fix
+  ("Filling a Frontier node" above). Runs side by side on a node have not
+  run there yet; several GPU nodes in one job;
 - `delete`, `usage --measure`, `resubmit` and `list` through the relay;
 - fetched copies stay in `<relay>/fetched/` only until they are moved, but
   the report tree grows on both ends, since a pull deletes nothing; clearing
