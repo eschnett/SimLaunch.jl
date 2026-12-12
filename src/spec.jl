@@ -241,14 +241,25 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
     nodes_of = length(site.types) == 1 ? site.name : "$(site.name)'s $(type.name) nodes"
     if gpus > 0
         g = type.gpus
-        g.max !== nothing && gpus > g.max &&
-            fail("$file asks for $gpus GPUs, but a job on $nodes_of gets at most $(g.max)")
-        cores = gpus * g.cores
+        # Where a job gets whole nodes and each run its GPUs from a step of its own (Frontier), `max` is a node's
+        # GPUs, and more of them are that many whole nodes. Elsewhere `max` is what one job may have.
+        if g.max !== nothing && gpus > g.max && !isempty(g.launch) && isempty(g.request)
+            gpus % g.max == 0 ||
+                fail("$file asks for $gpus GPUs: a job on $nodes_of of more than one node has whole nodes, ",
+                     "$(g.max) GPUs each, so a multiple of $(g.max)")
+            nodes = gpus ÷ g.max
+        else
+            g.max !== nothing && gpus > g.max &&
+                fail("$file asks for $gpus GPUs, but a job on $nodes_of gets at most $(g.max)")
+        end
+        cores = (gpus ÷ nodes) * g.cores                  # of one node
     else
         cores = type.cores
     end
-    what = gpus > 0 ? "the $gpus GPU$(gpus == 1 ? "" : "s") of this job on $nodes_of come$(gpus == 1 ? "s" : "") with" :
-                      "a node of $nodes_of has"
+    node_gpus = gpus ÷ nodes                              # a node's GPUs of the job
+    what = gpus == 0 ? "a node of $nodes_of has" :
+           nodes > 1 ? "a node's $node_gpus GPUs on $nodes_of come with" :
+                       "the $gpus GPU$(gpus == 1 ? "" : "s") of this job on $nodes_of come$(gpus == 1 ? "s" : "") with"
 
     mode = setting("mode", "sequential")
     mode in ("sequential", "parallel") || fail("$file: `mode` is \"sequential\" or \"parallel\", not $(repr(mode))")
@@ -317,6 +328,9 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
     labels = String[]                                  # of every run, also those `only_runs` leaves out
     scans = String[]                                   # the labels of the scans, each of which names all its runs
     left_out = String[]                                # a scan's runs that do not fit, and why
+    # a run side by side with others: its share of the cores, or where it takes its share of the GPUs, their cores
+    parallel_threads = !isempty(launch_of(type, gpus)) && gpus % nruns == 0 ? (gpus ÷ nruns) * type.gpus.cores :
+                       max(1, cores ÷ nruns)
     for (k, r) in enumerate(run_tables)
         where = "$file, run $k"
         check_keys(r, RUN_KEYS, where)
@@ -356,7 +370,7 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
         end
 
         # MPI: ranks, the nodes they are spread over, the recipe, the placement
-        launch = gpus > 0 ? type.gpus.launch : String[]
+        launch = launch_of(type, gpus)
         ranks = get(r, "ranks", 0)
         ranks isa Integer && ranks >= 0 || fail("$where: `ranks` must be a number of MPI ranks")
         run_nodes = get(r, "nodes", ranks > 0 ? nodes : 1)
@@ -379,9 +393,10 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
                 any(contains("%t"), launch) ||
                     fail("$where: a run in a GPU job on $nodes_of starts under `", join(launch, " "),
                          "` (its profile's `gpus.launch`), which has no %t for its tasks, so it cannot start ranks")
-                gpus % ranks == 0 ||
-                    fail("$where: $ranks ranks cannot share the job's $gpus GPU$(gpus == 1 ? "" : "s") evenly; ",
-                         "each rank gets the same number of GPUs, at least one")
+                # the GPUs of the run's nodes: all the job's on one node
+                (run_nodes * node_gpus) % ranks == 0 ||
+                    fail("$where: $ranks ranks cannot share the $(run_nodes * node_gpus) GPU$(run_nodes * node_gpus == 1 ? "" : "s") ",
+                         "of $(run_nodes == nodes ? "the job" : "its $run_nodes nodes") evenly; each rank gets the same number of GPUs, at least one")
             end
             ranks % run_nodes == 0 || fail("$where: $ranks ranks do not divide evenly over $run_nodes nodes")
         else
@@ -454,7 +469,7 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
                 domains > 0 ? max(1, domains * (cores ÷ type.numa)) :
                 ranks == 0 ? max(1, cores ÷ type.numa) : max(1, cores ÷ rpn)
         default_threads = get(table, "threads", get(spec, "threads",
-                              ranks > 0 || placement == "numa" ? share : mode === :parallel ? max(1, cores ÷ nruns) : cores))
+                              ranks > 0 || placement == "numa" ? share : mode === :parallel ? parallel_threads : cores))
         threads = get(r, "threads", default_threads)
         scan = threads isa AbstractVector
         fitting = 0
@@ -486,18 +501,22 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
     end
 
     # does the allocation hold the runs side by side? Where a run's GPUs come from its own step, each gets its share
-    if mode === :parallel && gpus > 0 && !isempty(type.gpus.launch)
+    shares = mode === :parallel && gpus > 0 && !isempty(type.gpus.launch)
+    if shares
         gpus % length(runs) == 0 ||
             fail("$file: $(length(runs)) runs side by side cannot share the job's $gpus GPU$(gpus == 1 ? "" : "s") evenly; ",
                  "each run gets the same number of GPUs, at least one")
-        share = cores ÷ length(runs)
+        gpus ÷ length(runs) <= node_gpus ||
+            fail("$file: $(length(runs)) runs side by side get $(gpus ÷ length(runs)) GPUs each, more than a node's $node_gpus: ",
+                 "a run without ranks is on one node")
+        share = (gpus ÷ length(runs)) * type.gpus.cores
         for r in runs
             r.threads <= share ||
                 fail("$file: run $(r.label) asks for $(r.threads) threads, but its $(gpus ÷ length(runs)) of the job's GPUs ",
                      "come with $share cores")
         end
     end
-    if mode === :parallel
+    if mode === :parallel && !shares
         total = sum(r.threads for r in runs)
         total <= cores ||
             fail("$file: $(length(runs)) runs side by side ask for $total threads, but $what $cores cores; ",
@@ -508,6 +527,16 @@ function resolve(spec::AbstractDict, site::Site; study, project, queue = nothing
     return Job(name, study, site, project, seconds, nodes, gpus, type, cores, tasks, mode, blas_threads, pin, chosen,
                node, sbatch_args, checkpoints, mutable, restart, after, combine, String(description), left_out, runs)
 end
+
+"The `gpus.launch` of a GPU job's kind of node: the srun step its runs start under; empty for none."
+launch_of(type::NodeType, gpus) = gpus > 0 ? type.gpus.launch : String[]
+
+"""
+The GPUs of a run's step, each of its tasks: a rank has its share of the GPUs of the run's nodes, a run
+without ranks one node's GPUs of the job, or, side by side with others, its share of them all.
+"""
+step_gpus(job, r) = r.ranks > 0 ? (r.nodes * (job.gpus ÷ job.nodes)) ÷ r.ranks :
+                    job.mode === :parallel ? job.gpus ÷ length(job.runs) : job.gpus ÷ job.nodes
 
 """
     load_spec(file) -> Dict

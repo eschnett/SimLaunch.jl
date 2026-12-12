@@ -70,7 +70,13 @@ sizes in its code directory, its `prepared` files, its runs' SimWatch
 status and recorded disk usage, and whether a local job of it is alive.
 """
 function site_holdings(s::Site)
-    script = """
+    isrelay(s) && return relay_holdings(s)
+    return parse_holdings(readsite(s, holdings_script(s)))
+end
+
+"The bash text that tells what a site holds of each study: `site_holdings` runs it, a relay bundle leaves its answer."
+function holdings_script(s::Site)
+    return """
         if cd $(q(s.code)) 2>/dev/null; then
             for d in */; do st=\${d%/}; [ -f "\$st/snapshot.toml" ] || continue
                 echo "### top \$st"; awk '/^\\[/ { exit } { print }' "\$st/snapshot.toml"
@@ -94,15 +100,23 @@ function site_holdings(s::Site)
         $(s.slurm ? "echo '### queue'; squeue -h -u \"\$(id -un)\" -o '%j' 2>/dev/null" : "")
         true
         """
+end
+
+"""
+What `holdings_script` printed, by study. `queue`, if given, are the names of
+the user's jobs in the queue, in place of those the text holds.
+"""
+function parse_holdings(text; queue = nothing)
     holdings = Dict{String,Dict{Symbol,Any}}()
     hold(st) = get!(() -> Dict{Symbol,Any}(:top => Dict{String,Any}(), :sizes => Pair{String,Int}[],
                                            :prepared => DateTime[], :runs => Dict{String,Any}[], :live => 0,
                                            :code => false, :scratch => false), holdings, st)
-    queue = String[]
-    for (head, body) in sections(readsite(s, script))
+    queued = String[]
+    for (head, body) in sections(text)
         kind, what = (split(head, ' '; limit = 2)..., "")[1:2]
+        kind == "time" && continue
         if kind == "queue"
-            append!(queue, split(body, '\n'; keepempty = false))
+            append!(queued, split(body, '\n'; keepempty = false))
             continue
         end
         st = String(first(split(what, '/')))
@@ -130,7 +144,7 @@ function site_holdings(s::Site)
         end
     end
     # a job belongs to the study whose name, with a dash, is the longest start of the job's name
-    for job in queue
+    for job in something(queue, queued)
         owners = [st for st in keys(holdings) if startswith(job, st * "-")]
         isempty(owners) || (holdings[argmax(length, owners)][:live] += 1)
     end
@@ -255,6 +269,9 @@ function list(; sites = String[], older_than = nothing, io::IO = stdout)
     end
     for r in errors
         println(io, "$(r.site): not looked at: $(r.error)")
+    end
+    for s in filter(isrelay, inventory_sites(sites))
+        survey_age(s, io)
     end
     return rows
 end
@@ -388,11 +405,13 @@ function delete(studies = String[]; sites = String[], level::Symbol = :all, runs
     for st in studies, r in rows
         r.study == st && r.onsite || continue
         s = load_site(r.site)
-        items = delete_items(s, st, level; runs, max_size)
+        items = isrelay(s) ? relay_delete_items(s, st, level, r; runs, max_size) : delete_items(s, st, level; runs, max_size)
         isempty(items) || push!(plan, (st, s, items))
     end
     whole = level === :all && isempty(sites)
-    snapshots = whole ? [st for st in studies if haskey(laptop, st)] : String[]
+    # a study that a relay site holds keeps its snapshot until the bundle has run there: `delete` again then takes it
+    relayed = Set(st for (st, s, _) in plan if isrelay(s))
+    snapshots = whole ? [st for st in studies if haskey(laptop, st) && st ∉ relayed] : String[]
     if isempty(plan) && isempty(snapshots)
         println(io, "nothing to delete")
         return false
@@ -402,9 +421,11 @@ function delete(studies = String[]; sites = String[], level::Symbol = :all, runs
         println(io, "study $st on $(s.name):")
         w = maximum(i -> length(i.what), items)
         for i in items
-            println(io, "  ", rpad(i.what, w), "  ", lpad(kb_string(i.kb), 10))
-            total += i.kb
+            println(io, "  ", rpad(i.what, w), "  ", lpad(i.kb === nothing ? "?" : kb_string(i.kb), 10))
+            total += something(i.kb, 0)
         end
+        isrelay(s) && println(io, "  (through the relay: a bundle deletes it, as the survey of ",
+                              "$(something(survey_time(read(survey_local(s), String)), "?")) UTC says; ? is measured there)")
     end
     for st in snapshots
         println(io, "study $st on the laptop: its snapshot  ", joinpath(cache_root(), st))
@@ -414,6 +435,10 @@ function delete(studies = String[]; sites = String[], level::Symbol = :all, runs
     level === :caches && println(io, "`prepare` compiles them again before another job of these studies")
     confirm("delete all this? It cannot be restored."; yes, io, input) || (println(io, "nothing deleted"); return false)
     for (st, s, items) in plan
+        if isrelay(s)
+            relay_delete(s, st, level, items; io)
+            continue
+        end
         for i in items
             runsite(s, i.script)
         end
@@ -425,6 +450,10 @@ function delete(studies = String[]; sites = String[], level::Symbol = :all, runs
         rm(joinpath(cache_root(), st); recursive = true)
         rm(manifest_store(st); recursive = true, force = true)
         println(io, "deleted the snapshot of study $st")
+    end
+    for st in filter(in(relayed), studies)
+        whole && haskey(laptop, st) && println(io, "the snapshot of study $st stays on the laptop until the bundle has run; ",
+                                               "`simlaunch delete $st` after the pull deletes it")
     end
     return true
 end

@@ -1628,8 +1628,28 @@ host mirrors and with device buffers, at 2, 4 and 8 ranks, in `Float64` and
 `Float32` (study `treeamr-frontier-4`, job 6160847, 23 minutes). The recipe
 needs no change and keeps `MPICH_GPU_SUPPORT_ENABLED=1`.
 
-*Several nodes* come later: a GPU job is one node now, and Frontier's
-whole nodes would make `resources = { gpus = 16 }` two of them.
+*Several nodes* (2026-12-11). Where a job gets whole nodes (`gpus.request = ""`)
+and its runs their GPUs from `gpus.launch`, `gpus.max` is a node's GPUs,
+and `resources = { gpus = 16 }` is two whole nodes; a number that is not a
+multiple of a node's is refused. Elsewhere `max` stays what one job may
+have. The job's `cores` are one node's, as for a CPU job. A run with ranks
+spreads them over the job's nodes, or its own `nodes`, `ranks / nodes` on
+each, every rank with an equal share of those nodes' GPUs (`%d`) and their
+cores (`%c`), and `%n` is its nodes: 16 ranks of one GCD, 4 of four, or 8
+ranks on one node. A run without ranks is on one node, with that node's
+GPUs, or side by side with others with its share of the job's, which must
+fit on one node. The queue is chosen for the nodes, so Frontier's `debug`
+takes them as `batch` does.
+
+*Both ran on Frontier* (study `treeamr-frontier-5`, TreeAMR `6314bbf`, with
+its receive fix). Job 6161598 (`debug`, frontier08319): TreeAMR's GPU tests
+in Float64 and Float32 side by side, one GCD each (`jobs/gpu-frontier.toml`),
+both started at 21:43:52 UTC and passed, 1056 and 1052 tests, in 7.6
+minutes for the two. Job 6161600 (`batch`, two nodes from frontier07930,
+16 GCDs, spec `mpi-2nodes`): the MPI+GPU acceptance workload in Float64 at
+16 ranks of one GCD through host mirrors and with device buffers, and at 8
+ranks of two GCDs over both nodes with device buffers, each against the
+serial run: all 101 checks passed, in 7 minutes.
 
 *Checks.* The tests: Frontier's reference script for a job with a parallel
 pair and a run of 8 ranks, and the refusals (GPUs that do not divide, an
@@ -1652,13 +1672,44 @@ question answered on its input. A spec is prepared, submitted, pulled,
 watched to the end and fetched by name, a chain keeps its order, a refusal
 on the site submits nothing, and a cancel bundle marks its runs.
 
+**The other commands** (2026-12-11). What
+`list` and `delete` ask a site over ssh, every bundle's site step now
+writes at its end, `from-<site>/holdings.txt`: the same survey
+(`holdings_script`), with the time it was taken. `list` reads its copy and
+says how old it is; where the relay's queue is newer, it says which jobs
+are alive. `usage --measure` writes a bundle that runs `du` on every job
+directory and leaves the sizes in the report tree (`.simlaunch/measured.txt`);
+`usage` shows them after the pull for the jobs that recorded none. `delete`
+asks here, from the survey, and writes a bundle whose site step refuses
+while a job named `<study>-*` is in the queue, then deletes what the level
+takes, found there with the same listings as over ssh, records it in the
+runs' `diskusage.toml` and copies those into the report tree. `--caches`
+also empties the report tree's `prepared-*`, since a pull deletes nothing
+here and `prepare` must not trust the old copies. A whole study's deletion
+removes the study's report tree there and writes `deleted.txt` into the
+bundle's answers; `list` then removes the copy here and the manifests,
+unless they are newer (a new study of the same name). The snapshot here
+stays until then: `delete` again takes it. `resubmit` asks the report tree
+whether a job of the spec has run, then writes a `submit` bundle; the job
+finds its checkpoint on the site, as everywhere. No new driver: these are
+bundles with a site step and no jobs, as `cancel`'s is.
+
+On Frontier the same day: three bundles left surveys, and `list --site
+frontier` showed its seven studies, their runs, caches and output; a
+`usage --measure` bundle measured the 24 job directories of
+`treeamr-frontier-3`, which `usage` showed after the pull; a `delete`
+bundle removed what was left of `treeamr-frontier-2` there, after a yes
+here and the driver's there, and the next `list` dropped it and this
+machine's copy of its report tree. `resubmit` has not run there: no spec
+for Frontier has checkpoints yet.
+
 **Open:**
 
-- MPI on Frontier is done: the recipe is right with host mirrors and with
-  device buffers, and TreeAMR's acceptance run passes both ways with its fix
-  ("Filling a Frontier node" above). Runs side by side on a node have not
-  run there yet; several GPU nodes in one job;
-- `delete`, `usage --measure`, `resubmit` and `list` through the relay;
+- MPI on Frontier is done, on one node and on two, and so are runs side by
+  side on a node ("Filling a Frontier node" above);
+- `list`, `usage --measure` and `delete` through the relay have run there;
+  `resubmit` has not, for want of a spec with checkpoints; `combine`,
+  `after` and `check-restart` do not work through a relay yet;
 - fetched copies stay in `<relay>/fetched/` only until they are moved, but
   the report tree grows on both ends, since a pull deletes nothing; clearing
   it is the user's step.
@@ -1848,7 +1899,12 @@ Milestones 1 to 3 of the plan's four are implemented.
     read the runs from the report tree, and `fetch` brought the four output
     files with one Globus transfer. Found and fixed: the second `fetch`'s
     hint left out `--to`, and a study prepared within its `submit` bundle
-    came back without its manifests.
+    came back without its manifests. Later that day, with the Cray MPICH
+    recipe, TreeAMR's MPI+GPU acceptance run passed at 2, 4 and 8 ranks on
+    one node (job 6160847) and at 8 and 16 ranks on two (job 6161600), and
+    its GPU tests ran side by side on two GCDs (job 6161598); `list`,
+    `usage --measure` and `delete` ran through the relay ("Filling a
+    Frontier node").
   - `local`: the one run of S1's sweep that fits into the laptop's memory.
 - Tested on the laptop only, with stand-ins for `sbatch`, `squeue` and
   `scancel`: a precompile lock that is held or stale, a pre-empted job that

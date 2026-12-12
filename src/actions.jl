@@ -495,7 +495,8 @@ function describe(io::IO, job::Job)
     length(job.site.types) == 1 || println(io, "node type: $(job.type.name)")
     job.queue === nothing || println(io, "queue: $(job.queue.name)")
     job.nodes > 1 && println(io, "nodes: $(job.nodes)")
-    job.gpus > 0 && println(io, "GPUs: $(job.gpus), with $(job.cores) cores")
+    job.gpus > 0 && println(io, "GPUs: $(job.gpus), ", job.nodes > 1 ? "$(job.gpus ÷ job.nodes) on each node, with its " : "with ",
+                            "$(job.cores) cores")
     println(io, "time: ", job.time === nothing ? "no limit" : time_string(job.time))
     job.checkpoints && println(io, "checkpoints: ", job.mutable ? "one shared directory (mutable_restarts)" :
                                                     "a chain of jobs, one directory each")
