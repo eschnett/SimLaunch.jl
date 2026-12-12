@@ -76,7 +76,7 @@ In `[site.<name>]`, or at the top level as a default.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `time` | required on a cluster | The time limit: `"H:MM:SS"`, `"D-HH:MM:SS"`, `"MM:SS"` or minutes |
-| `resources` | `{ nodes = 1 }` | `{ nodes = N }`: whole CPU nodes. `{ gpus = N }`: GPUs, with the cores and memory the site's profile gives each |
+| `resources` | `{ nodes = 1 }` | `{ nodes = N }`: whole CPU nodes. `{ gpus = N }`: GPUs, with the cores and memory the site's profile gives each. Where a job gets whole GPU nodes and each run its GPUs from a step of its own (Frontier), more GPUs than a node has are that many whole nodes: `{ gpus = 16 }` is two of Frontier's |
 | `mode` | `"sequential"` | `"sequential"`: one run after another. `"parallel"`: all at once, sharing the cores. Where each run of a GPU job gets its GPUs from an `srun` step (Frontier), parallel runs share the GPUs too, each its own: two runs with `gpus = 2` get one each |
 | `threads` | see below | Julia threads of every run (per rank, for a run with ranks) |
 | `pin` | `false` | `JULIA_EXCLUSIVE=1`, `srun --cpu-bind=none` and `-t N,0`. Sequential CPU jobs on a cluster only; not for a run with `ranks` or `placement` |
@@ -286,6 +286,12 @@ placement = "numa"                  # rank i of the 8 on its node: NUMA domain i
   and 7 cores, `ranks = 2` four each; 3 ranks are refused. Each rank sees
   its own GPUs only, so it uses its first device. The recipe starts its
   ranks with `srun`.
+- On such a site a job of several nodes (`resources = { gpus = 16 }`)
+  spreads a run's ranks over the job's nodes, or over its own `nodes`,
+  `ranks / nodes` on each, with an equal share of those nodes' GPUs: 16
+  ranks get one GCD each, 4 ranks four. A run without ranks is on one node,
+  with that node's GPUs, or side by side with others its share of the
+  job's, which must fit on one node.
 
 ## Restarts
 

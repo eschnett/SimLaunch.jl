@@ -196,18 +196,23 @@ function usage(study::AbstractString; site = nothing, measure::Bool = false, io:
     rows = NamedTuple[]
     for s in study_sites(study; site)
         check_connection(s)
-        isrelay(s) && measure && fail("site $(s.name) is reached through a relay: `--measure` cannot walk its directories")
-        s = relay_view(s)                            # a relay site: what its ended jobs recorded, as the last pull brought it
+        isrelay(s) && measure && relay_measure(study, s; io)   # its numbers come with the pull after it has run
+        # a relay site: what its ended jobs recorded, and what a `--measure` bundle measured, as the last pull brought it
+        measured_at, measured = isrelay(s) ? relay_measured(s, study) : (nothing, Dict{String,Tuple{Int,Int}}())
+        isrelay(s) && measured_at !== nothing &&
+            println(io, "$(s.name): jobs without a record of their own as measured at ", Dates.format(measured_at, "yyyy-mm-dd HH:MM"), " UTC")
+        s = relay_view(s)
         scratch = study_scratch(s, study)
         recorded = Dict(run => usage_entries(text) for (run, text) in run_files(s, study, "diskusage.toml"))
-        listing = s.mirror ? join(["$run/$(e.dir)" for (run, es) in recorded for e in es], "\n") :
+        listing = s.mirror ? join(sort!(unique!([["$run/$(e.dir)" for (run, es) in recorded for e in es]; collect(keys(measured))])), "\n") :
                   readsite(s, "cd $(q(scratch)) 2>/dev/null || exit 0; for d in */; do d=\${d%/}; " *
                               "for j in \"\$d\"/[0-9][0-9][0-9]-* \"\$d\"/mutable; do [ -d \"\$j\" ] && echo \"\$j\"; done; done; true")
         for path in split(listing, '\n'; keepempty = false)
             run, dir = split(path, '/')
             e = findfirst(x -> x.dir == dir, get(recorded, run, NamedTuple[]))
             kb, ck = e === nothing ? (nothing, nothing) : (recorded[run][e].kb, recorded[run][e].ck)
-            if kb === nothing && measure
+            kb === nothing && haskey(measured, path) && ((kb, ck) = measured[path])
+            if kb === nothing && measure && !s.mirror
                 out = split(readsite(s, "cd $(q(scratch)) && du -sk $(q(path)) | cut -f1; " *
                                         "if [ -d $(q(path))/ck ]; then du -sk $(q(path))/ck | cut -f1; else echo 0; fi"))
                 kb, ck = parse(Int, out[1]), parse(Int, out[2])

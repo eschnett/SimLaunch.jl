@@ -611,8 +611,8 @@ end
                 prep = SimLaunch.prepare_script(frontier, "toy", combos(j))
                 @test occursin("--startup-file=no --compiled-modules=no --project=\"\$CODE\"/envs/default-test+amdgpu+mpi-cray \"\$CODE\"/tools/set_mpi.jl system 'mpiexec = \"srun\"\nvendor = \"cray\"\n'", prep)
                 @test occursin("Get_library_version", prep)
-                @test_throws "8 ranks cannot share the job's 4 GPUs evenly" onfrontier(replace(ranked, "gpus = 8" => "gpus = 4"))
-                @test_throws "3 ranks cannot share the job's 8 GPUs evenly" onfrontier(replace(ranked, "ranks = 2" => "ranks = 3"))
+                @test_throws "8 ranks cannot share the 4 GPUs of the job evenly" onfrontier(replace(ranked, "gpus = 8" => "gpus = 4"))
+                @test_throws "3 ranks cannot share the 8 GPUs of the job evenly" onfrontier(replace(ranked, "ranks = 2" => "ranks = 3"))
                 @test_throws "runs with `ranks` run one after another" onfrontier(replace(ranked, "threads = 7\n" => "threads = 7\nmode = \"parallel\"\n"))
                 # a recipe with its own mpiexec gives its ranks no GCDs; a `launch` without %t starts no ranks
                 write(joinpath(root, "nosites", "frontier-hydra.toml"),
@@ -626,6 +626,28 @@ end
                 @test_throws "which has no %t for its tasks" onfrontier(ranked; site = hydra)
                 @test onfrontier("node_type = \"mi250x\"\n" * ranked; site = hydra).runs[1].mpi == "cray"
                 rm(joinpath(root, "nosites", "frontier-hydra.toml"))
+                # more GPUs than a node has: whole nodes, and a run's ranks spread over them
+                multi = replace(ranked, "gpus = 8" => "gpus = 16", "ranks = 2\nthreads = 28" => "ranks = 4\nthreads = 14") *
+                        "[[run]]\nlabel = \"r16\"\ncmd = \"x.jl\"\nranks = 16\n[[run]]\nlabel = \"one\"\ncmd = \"x.jl\"\nranks = 8\nnodes = 1\n" *
+                        "[[run]]\nlabel = \"serial\"\ncmd = \"x.jl\"\n"
+                j = onfrontier(multi)
+                @test j.nodes == 2 && j.cores == 56 && j.tasks == 8
+                script = generate(j)
+                @test occursin("#SBATCH --nodes=2\n#SBATCH --ntasks-per-node=8\n", script)
+                @test occursin("srun --nodes=2 --ntasks=8 --cpus-per-task=14 --gpus-per-task=2 --gpu-bind=closest --kill-on-bad-exit=1 ", script)
+                @test occursin("srun --nodes=2 --ntasks=4 --cpus-per-task=28 --gpus-per-task=4 ", script)
+                @test occursin("srun --nodes=2 --ntasks=16 --cpus-per-task=7 --gpus-per-task=1 ", script)
+                @test occursin("srun --nodes=1 --ntasks=8 --cpus-per-task=7 --gpus-per-task=1 ", script)
+                @test occursin("srun --nodes=1 --ntasks=1 --cpus-per-task=56 --gpus-per-task=8 --gpu-bind=closest \"\$JULIA\" -t 7 ", script)
+                @test occursin("nodes: 2\nGPUs: 16, 8 on each node, with its 56 cores\n", sprint(SimLaunch.describe, j))
+                @test_throws "a multiple of 8" onfrontier(replace(multi, "gpus = 16" => "gpus = 12"))
+                @test_throws "3 ranks cannot share the 16 GPUs of the job evenly" onfrontier(replace(multi, "ranks = 4\n" => "ranks = 3\n"))
+                @test_throws "2 ranks of 29 threads, but a node's 8 GPUs on frontier come with 56 cores" onfrontier(replace(multi, "threads = 14" => "threads = 29"))
+                j = onfrontier(pair(16))
+                @test j.nodes == 2 && all(r -> r.threads == 56, j.runs)
+                @test count("srun --nodes=1 --ntasks=1 --cpus-per-task=56 --gpus-per-task=8 ", generate(j)) == 2
+                @test onfrontier(pair(16)).queue.name == "debug"
+                @test_throws "allows at most 91 nodes" onfrontier(replace(pair(16), "gpus = 16" => "gpus = 736", "time = \"1:00:00\"" => "time = \"1:00:00\"\nqueue = \"batch\""))
                 # a relay site compiles on its login node only
                 write(joinpath(root, "nosites", "frontier.toml"), read(joinpath(root, "nosites", "frontier.toml"), String) *
                       "[[slurm.nodes]]\nname = \"other\"\ncores = 8\narch = \"zen4\"\nqueues = [{ partition = \"x\" }]\n[arch]\nzen4 = \"znver4\"\n")
@@ -1648,7 +1670,29 @@ end
             listed = read(joinpath(rt, "gpu-n4", "files-001-$id.txt"), String)
             @test occursin(r"^\d+ result.csv$"m, listed) && occursin(r"^\d+ output.log$"m, listed)
             @test only(r for r in usage("rtoy"; site = "relaysite", io = devnull) if r.run == "gpu-n4").kb isa Integer
-            @test_throws "--measure" usage("rtoy"; site = "relaysite", measure = true, io = devnull)
+            # every bundle leaves a survey of the site: `list` reads it
+            out = IOBuffer()
+            rows = SimLaunch.list(; sites = ["relaysite"], io = out)
+            text = String(take!(out))
+            r = only(r for r in rows if r.study == "rtoy")
+            @test r.site == "relaysite" && r.counts == Dict("finished" => 2) && r.caches > 0 && r.live == 0
+            @test occursin(r"relaysite, through the relay: what it holds as of \d{4}-\d\d-\d\d \d\d:\d\d UTC", text)
+            # resubmit reads the report tree; a spec that has not run there is refused
+            @test SimLaunch.relay_started(rsite, "rtoy", only(SimLaunch.load_jobs("rtoy", rsite, [f])))
+            never = spec(replace(read(f, String), "name = \"gpu\"" => "name = \"never\"\ncheckpoints = true\n[restart]\nto = \"ck\"\nfrom = \"from\""))
+            @test_throws "no job of spec never has run on relaysite yet, as the last pull shows" resubmit("rtoy", never; site = "relaysite", io = devnull)
+            # usage --measure: a bundle measures every job directory there, and the next pull brings the numbers
+            sleep(1.1)
+            usage("rtoy"; site = "relaysite", measure = true, io = out)
+            @test occursin("then `simlaunch usage rtoy --site relaysite` shows what it measured", String(take!(out)))
+            bm = only(filter(startswith("rtoy-measure-"), bundles()))
+            push()
+            ok, log = relay("submit", bm)
+            @test ok && occursin("measured 2 job directories", log)
+            pull()
+            rows = usage("rtoy"; site = "relaysite", io = out)
+            @test occursin("relaysite: jobs without a record of their own as measured at ", String(take!(out)))
+            @test length(rows) == 2 && all(r -> r.kb isa Integer, rows)
 
             # fetch: a transfer list of the files the jobs listed, then the files moved into place
             data = joinpath(root, "rdata")
@@ -1757,11 +1801,50 @@ end
             relay("status")
             pull()
             @test only(r for r in status(["rtoy"]; site = "relaysite", io = devnull) if r.run == "gpu-n6").status == "cancelled"
+            # delete: a bundle deletes there, after a yes here, and refuses while a job of the study is in the queue
+            sleep(1.1)
+            @test SimLaunch.delete(["rtoy"]; sites = ["relaysite"], level = :caches, yes = true, io = out)
+            text = String(take!(out))
+            @test occursin("compiled caches  $(study_code(rsite, "rtoy"))/depot-*", text) && occursin("through the relay", text)
+            bc = only(filter(startswith("rtoy-delete-"), bundles()))
+            write(sleeper, "#!/bin/bash\n#SBATCH --partition=batch\n#SBATCH --job-name=rtoy-other\nsleep 60\n")
+            other = strip(read(`sbatch $sleeper`, String))
+            push()
+            ok, log = relay("submit", bc)
+            @test !ok && occursin("job(s) $other of study rtoy are queued or running; nothing is deleted", log)
+            @test any(startswith("depot"), readdir(study_code(rsite, "rtoy")))
+            run(`scancel $other`)
+            t0 = time()
+            while occursin(other, read(`squeue -h -o %i`, String)) && time() - t0 < 30; sleep(0.3); end
+            sleep(1.1)
+            SimLaunch.delete(["rtoy"]; sites = ["relaysite"], level = :caches, yes = true, io = devnull)
+            bc = last(filter(startswith("rtoy-delete-"), bundles()))
+            push()
+            ok, log = relay("submit", bc)
+            @test ok && occursin("=== deleted on relaysite ===", log)
+            @test !any(startswith("depot"), readdir(study_code(rsite, "rtoy")))
+            pull()
+            # the report tree no longer says the study is prepared: prepare makes a bundle again
+            @test isempty(SimLaunch.reported_prepared(rsite, "rtoy", combos(only(SimLaunch.load_jobs("rtoy", rsite, [f])))))
+            # the whole study: gone on the site, and after the pull the report tree's copy here too
+            sleep(1.1)
+            SimLaunch.delete(["rtoy"]; sites = ["relaysite"], yes = true, io = out)
+            @test occursin("then `simlaunch list` shows it gone", String(take!(out)))
+            ba = last(filter(startswith("rtoy-delete-"), bundles()))
+            push()
+            ok, log = relay("submit", ba)
+            @test ok && !ispath(study_code(rsite, "rtoy")) && !ispath(study_scratch(rsite, "rtoy"))
+            @test !ispath(joinpath(there, "from-relaysite", "simlaunch", "rtoy"))
+            pull()
+            @test !any(r -> r.study == "rtoy" && r.site == "relaysite", SimLaunch.list(; sites = ["relaysite"], io = devnull))
+            @test !ispath(joinpath(here, "from-relaysite", "simlaunch", "rtoy"))
+            @test isdir(joinpath(ENV["SIMLAUNCH_CACHE"], "rtoy"))                 # the laptop's snapshot stays: a site was named
+
             # the tests after this one know nothing of the relay site
             rm(joinpath(sites, "relaysite.toml"))
             run(`chmod -R u+w $(joinpath(ENV["SIMLAUNCH_CACHE"], "rtoy"))`)
             rm(joinpath(ENV["SIMLAUNCH_CACHE"], "rtoy"); recursive = true)
-            rm(joinpath(ENV["SIMLAUNCH_CACHE"], ".sites", "rtoy"); recursive = true)
+            rm(joinpath(ENV["SIMLAUNCH_CACHE"], ".sites", "rtoy"); recursive = true, force = true)
         end
 
         @testset "list and delete" begin

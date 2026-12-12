@@ -363,6 +363,7 @@ function relay_prepare(study, s::Site, needed; io::IO)
             site_step_copy(f, s, study)
             site_step_prepare(f, s, study, needed, script)
             println(f, "echo ", q("=== study $study is prepared on $(s.name) ==="))
+            site_step_survey(f, s)
         end
     end
     bundle_steps(s, name; io)
@@ -419,7 +420,7 @@ function relay_submit(job::Job, spec; chain::Integer = 1, io::IO = stdout)
               jobs.list: $(chain == 1 ? "one job" : "$chain jobs, each after the one before has ended").
               after-submit.sh: marks the runs queued for SimWatch.
 
-              At most $(round(hours; digits = 2)) node-hours$(job.gpus > 0 ? " ($(job.gpus) GPU$(job.gpus == 1 ? "" : "s") of a whole node)" : "").
+              At most $(round(hours; digits = 2)) node-hours$(job.gpus == 0 ? "" : job.nodes > 1 ? " ($(job.gpus) GPUs of $(job.nodes) whole nodes)" : " ($(job.gpus) GPU$(job.gpus == 1 ? "" : "s") of a whole node)").
               Output: $(study_scratch(s, study)); logs and status: $(study_report(s, study)).
 
               """, sprint(describe, job)))
@@ -440,6 +441,7 @@ function relay_submit(job::Job, spec; chain::Integer = 1, io::IO = stdout)
                 println(f, "[ -z \"\$active\" ] || refuse \"job \$active of spec $(job.name) is queued or running: a run with checkpoints has one job at a time\"")
             end
             println(f, "cp -f \"\$B\"/batch/$(q(base)).* \"\$CODE/jobs/\"")
+            site_step_survey(f, s)
             println(f, "echo ", q("=== ready to submit $base.sh ==="))
         end
         write(joinpath(dir, "after-submit.sh"), """
@@ -501,6 +503,7 @@ function relay_cancel(study, name, s::Site, text; io::IO = stdout)
                   done
                   echo "marked as cancelled afterwards: \$(mark | sort -u | paste -sd' ' -)"
                   """)
+            site_step_survey(f, s)
         end
     end
     bundle_steps(s, bundle; io)
@@ -628,4 +631,289 @@ function relay_fetch(study, s::Site, root; runs = String[], with_checkpoints = f
              to === nothing ? String[] : ["--to $(q(to))"]]
     println(io, "then `$(join(again, " "))` again moves them into $dest")
     return dest
+end
+
+# What the site holds: a survey that every bundle leaves, for `list` and `delete`.
+
+"Where a bundle's site step leaves its survey of the site: there, and its copy here."
+survey_remote(site::Site) = joinpath(site.relay.remote, site.relay.from, "holdings.txt")
+survey_local(site::Site) = joinpath(relay_from(site), "holdings.txt")
+
+"When a survey was taken, from its first line."
+survey_time(text) = (m = match(r"^### time (\S+)"m, text); m === nothing ? nothing : utc_time(m[1]))
+
+"Bash text at the end of a bundle's site step: what the site holds of every study, as `list` asks over ssh elsewhere."
+function site_step_survey(io::IO, site::Site)
+    file = shpath(survey_remote(site))
+    print(io, """
+
+          # What the site holds of every study, for `simlaunch list` and `delete` on the laptop.
+          ( set +e
+          echo "### time \$(date -u +%FT%TZ)"
+          $(holdings_script(site))) > $file.tmp && mv -f $file.tmp $file
+          """)
+    return
+end
+
+"""
+What a relay site holds of each study, as the last survey a bundle left
+says. The relay's queue, where it is newer, says which jobs are alive.
+"""
+function relay_holdings(s::Site)
+    relay_settle(s)
+    file = survey_local(s)
+    isfile(file) ||
+        fail("no survey of $(s.name) has come back yet. Every bundle leaves one: ",
+             "`simlaunch usage <study> --site $(s.name) --measure` writes a small one; push it, run it there and pull")
+    text = read(file, String)
+    when = survey_time(text)
+    qwhen, jobs = relay_queue(s)
+    queue = qwhen === nothing || (when !== nothing && qwhen < when) ? nothing :
+            [name for (id, name) in jobs if !relay_ended(s, qwhen, id, name)]
+    holdings = parse_holdings(text; queue)
+    # the runs: the report tree's copy is newer than any survey, which a submit bundle takes before its job
+    view, root = relay_view(s), report_local(s)
+    for st in (isdir(root) ? readdir(root) : String[])
+        isdir(joinpath(root, st)) || continue
+        runs = Dict{String,Any}[]
+        usage = Dict(run => usage_entries(t) for (run, t) in run_files(view, st, "diskusage.toml"))
+        for (run, t) in run_files(view, st, "simwatch.toml")
+            d = try TOML.parse(t) catch; Dict{String,Any}() end
+            r = Dict{String,Any}("run" => "$st/$run", "status" => get(d, "status", "?"),
+                                 "updated" => utc_time(string(get(d, "updated", ""))))
+            haskey(usage, run) && (r["usage"] = usage[run])
+            push!(runs, r)
+        end
+        isempty(runs) && !haskey(holdings, st) && continue
+        h = get!(() -> Dict{Symbol,Any}(:top => Dict{String,Any}(), :sizes => Pair{String,Int}[], :prepared => DateTime[],
+                                         :runs => Dict{String,Any}[], :live => 0, :code => false, :scratch => false), holdings, st)
+        h[:runs] = runs
+        isempty(runs) || (h[:scratch] = true)
+    end
+    return holdings
+end
+
+"A line on how old a relay site's survey is."
+function survey_age(s::Site, io::IO)
+    file = survey_local(s)
+    isfile(file) || return
+    when = survey_time(read(file, String))
+    println(io, "$(s.name), through the relay: what it holds as of ",
+            when === nothing ? "an unknown time" : Dates.format(when, "yyyy-mm-dd HH:MM") * " UTC",
+            ", the last bundle that ran there")
+    return
+end
+
+"""
+Finish on this machine what a `delete` bundle did on the site: the report
+tree's copy and the manifests of a study it deleted whole go too, unless
+they are newer than the deletion (a new study of the same name).
+"""
+function relay_settle(s::Site)
+    from = relay_from(s)
+    isdir(from) || return
+    for b in readdir(from)
+        f = joinpath(from, b, "deleted.txt")
+        isfile(f) || continue
+        for l in readlines(f)
+            w = split(l)
+            length(w) == 2 || continue
+            st, when = w[1], utc_time(w[2])
+            when === nothing && continue
+            for dir in (joinpath(report_local(s), st), joinpath(manifest_store(st), s.name))
+                isdir(dir) || continue
+                newest = maximum(mtime(joinpath(d, f)) for (d, _, fs) in walkdir(dir) for f in fs; init = 0.0)
+                newest < datetime2unix(when) && rm(dir; recursive = true)
+            end
+        end
+    end
+    return
+end
+
+# `usage --measure`, `delete` and `resubmit` through the relay.
+
+"Where a `usage --measure` bundle left its numbers: a line per job directory, `run/dir kb checkpoints_kb`."
+function relay_measured(s::Site, study)
+    file = joinpath(reported(s, study), "measured.txt")
+    isfile(file) || return nothing, Dict{String,Tuple{Int,Int}}()
+    lines = readlines(file)
+    when = isempty(lines) ? nothing : utc_time(chopprefix(lines[1], "# "))
+    sizes = Dict{String,Tuple{Int,Int}}()
+    for l in lines[2:end]
+        w = split(l)
+        length(w) == 3 && (sizes[w[1]] = (parse(Int, w[2]), parse(Int, w[3])))
+    end
+    return when, sizes
+end
+
+"`usage --measure` on a relay site: a bundle that measures every job directory of the study there."
+function relay_measure(study, s::Site; io::IO = stdout)
+    name = "$study-measure-$(stamp())"
+    make_bundle(s, name; io) do dir
+        write(joinpath(dir, "MANIFEST"), """
+              $name: measure what SimLaunch's study $study holds on $(s.name).
+
+              Made by SimLaunch $VERSION_STRING on $(Dates.format(now(), "yyyy-mm-dd HH:MM")).
+              prepare.sh, on the login node: runs `du` on every job directory of the
+              study in $(study_scratch(s, study)), and writes the sizes to
+              $(study_report(s, study))/.simlaunch/measured.txt. It changes and submits nothing.
+              """)
+        open(joinpath(dir, "prepare.sh"), "w") do f
+            site_step_start(f, s, study, "measure study $study")
+            print(f, """
+
+                  cd "\$SCRATCH" 2>/dev/null || refuse $(q("study $study has no output on $(s.name)"))
+                  mkdir -p "\$REPORT/.simlaunch"
+                  { echo "# \$(date -u +%FT%TZ)"
+                    for d in */; do d=\${d%/}
+                        for j in "\$d"/[0-9][0-9][0-9]-* "\$d"/mutable; do
+                            [ -d "\$j" ] || continue
+                            ck=0; if [ -d "\$j/ck" ]; then ck=\$(du -sk "\$j/ck" | cut -f1); fi
+                            echo "\$j \$(du -sk "\$j" | cut -f1) \$ck"
+                        done
+                    done; } > "\$REPORT/.simlaunch/measured.txt"
+                  echo "measured \$((\$(wc -l < "\$REPORT/.simlaunch/measured.txt") - 1)) job directories"
+                  """)
+            site_step_survey(f, s)
+        end
+    end
+    bundle_steps(s, name; io)
+    println(io, "then `simlaunch usage $study --site $(s.name)` shows what it measured")
+    return name
+end
+
+"Bash functions of a `delete` bundle's site step: delete below a read-only directory, and record it."
+const RELAY_DELETE_FUNCTIONS = raw"""
+    # delete a file or a tree, restoring write permission only for the deletion
+    del() {
+        local p w=1
+        p=$(dirname "$2")
+        [ -w "$p" ] || { w=0; chmod u+w "$p"; }
+        if [ "$1" = tree ]; then chmod -R u+w "$2" && rm -rf "$2"; else rm -f "$2"; fi
+        [ $w = 1 ] || chmod a-w "$p"
+    }
+    # record in a run's diskusage.toml what was deleted from one of its job directories
+    record() { printf '[[deleted]]\ndir = "%s"\n%s = %s\n\n' "$2" "$3" "$4" >> "$SCRATCH/$1/diskusage.toml"; }
+    # whether a run is one of those chosen (all, if none are)
+    chosen() { [ ${#RUNS[@]} = 0 ] && return 0; local r; for r in "${RUNS[@]}"; do [ "$r" = "$1" ] && return 0; done; return 1; }
+    """
+
+"""
+What `delete` would do of a study on a relay site: one item, its size as the
+survey says where it knows it (else `nothing`), and the bash text that
+deletes there what the level takes, as `delete_items` lists it elsewhere.
+"""
+function relay_delete_items(s::Site, study, level, row; runs = String[], max_size = "100M")
+    chosen = String[]
+    if !isempty(runs)
+        chosen, missing = chosen_runs(relay_view(s), study, runs)
+        isempty(missing) || fail("study $study has no run $(join(repr.(missing), " or ")) on $(s.name), as the last pull shows: ",
+                                 "a run is named `<spec>-<label>`, or by its label")
+    end
+    code, scratch = study_code(s, study), study_scratch(s, study)
+    pick = "RUNS=($(join(q.(chosen), " ")))\n"
+    if level === :all
+        return [(; what = "the whole study: sources, environments, compiled caches and every run's output, " *
+                          "$code and $scratch", kb = row.caches + row.ck + row.out,
+                 script = """
+                     chmod -R u+w "\$CODE" "\$SCRATCH" 2>/dev/null || true
+                     rm -rf "\$CODE" "\$SCRATCH" "\$REPORT"
+                     echo "$study \$(date -u +%FT%TZ)" >> "\$ANSWER/deleted.txt"
+                     echo "deleted \$CODE, \$SCRATCH and the study's report tree"
+                     """)]
+    elseif level === :caches
+        return [(; what = "compiled caches  $code/depot-*", kb = row.caches,
+                 script = """
+                     for d in "\$CODE"/depot "\$CODE"/depot-*; do
+                         [ -d "\$d" ] || continue
+                         echo "compiled caches  \$d  \$(du -sk "\$d" | cut -f1) KiB"
+                         chmod -R u+w "\$d" && rm -rf "\$d"
+                     done
+                     # the report tree's copies say nothing is prepared now (a pull deletes nothing on the laptop)
+                     for f in "\$REPORT"/.simlaunch/prepared-*; do [ -f "\$f" ] && : > "\$f"; done
+                     """)]
+    elseif level in (:old_checkpoints, :checkpoints)
+        return [(; what = (level === :checkpoints ? "every checkpoint" : "every checkpoint but each run's newest") *
+                          (isempty(chosen) ? "" : " of $(join(chosen, ", "))") * "  $scratch/*/*/ck",
+                 kb = level === :checkpoints && isempty(chosen) ? row.ck : nothing,
+                 script = pick * """
+                     $(checkpoint_listing(s, study, level === :old_checkpoints)) | while IFS=\$'\\t' read -r path kb; do
+                         run=\${path%%/*}; dir=\${path#*/}
+                         chosen "\$run" || continue
+                         echo "checkpoints  \$path/ck  \$kb KiB"
+                         ( cd "\$SCRATCH" && del tree "\$SCRATCH/\$path/ck" && record "\$run" "\$dir" checkpoints_kb "\$kb" )
+                     done
+                     """)]
+    end
+    limit = cld(size_bytes(max_size), 1024)
+    return [(; what = "every file above $max_size outside the checkpoints" * (isempty(chosen) ? "" : " of $(join(chosen, ", "))") *
+                      "  $scratch", kb = nothing,
+             script = pick * """
+                 ( cd "\$SCRATCH" 2>/dev/null && find . -type f -size +$(limit)k ! -path '*/ck/*' -exec du -k {} + ; true ) |
+                 while IFS=\$'\\t' read -r kb path; do
+                     path=\${path#./}; run=\${path%%/*}; rest=\${path#*/}; dir=\${rest%%/*}
+                     chosen "\$run" || continue
+                     echo "file  \$path  \$kb KiB"
+                     del file "\$SCRATCH/\$path"
+                     case "\$dir" in [0-9][0-9][0-9]-*|mutable) [ "\$dir" != "\$rest" ] && record "\$run" "\$dir" kb "\$kb";; esac
+                 done
+                 """)]
+end
+
+"""
+`delete` on a relay site: a bundle whose site step refuses while a job of
+the study is queued or running, then deletes what `items` say there, copies
+the runs' disk-usage records into the report tree and leaves a survey.
+"""
+function relay_delete(s::Site, study, level, items; io::IO = stdout)
+    name = "$study-delete-$(stamp())"
+    make_bundle(s, name; io) do dir
+        write(joinpath(dir, "MANIFEST"), string("""
+              $name: delete $(level === :all ? "SimLaunch's study $study" : "part of SimLaunch's study $study") on $(s.name).
+
+              Made by SimLaunch $VERSION_STRING on $(Dates.format(now(), "yyyy-mm-dd HH:MM")), after a yes on the laptop.
+              prepare.sh, on the login node: refuses if a job of yours named $study-* is
+              queued or running; else deletes, for good:
+              """, join(("  - $(i.what)\n" for i in items)), """
+              It prints each thing it deletes, and submits nothing.
+              """))
+        open(joinpath(dir, "prepare.sh"), "w") do f
+            site_step_start(f, s, study, "delete $(level === :all ? "" : "$(level) of ")study $study")
+            # the driver's folder for this bundle's answers, which the pull brings back
+            println(f, "ANSWER=\${RELAY_RESULTS:-$(shpath(joinpath(s.relay.remote, s.relay.from)))/\$(basename \"\$B\")}")
+            println(f, "mkdir -p \"\$ANSWER\"")
+            print(f, RELAY_DELETE_FUNCTIONS)
+            print(f, """
+
+                  live=\$(squeue -h -u "\$(id -un)" -o '%i %j' 2>/dev/null | awk -v p=$(q(study * "-")) 'index(\$2, p) == 1 { print \$1 }' | paste -sd, -)
+                  [ -z "\$live" ] || refuse "job(s) \$live of study $study are queued or running; nothing is deleted"
+                  """)
+            for i in items
+                println(f)
+                println(f, "# ", i.what)
+                print(f, i.script)
+            end
+            level === :all || print(f, """
+
+                  # the runs' records of what is gone, for `usage` and `list` on the laptop
+                  for r in "\$SCRATCH"/*/; do
+                      r=\${r%/}
+                      [ -f "\$r/diskusage.toml" ] && mkdir -p "\$REPORT/\$(basename "\$r")" && cp -f "\$r/diskusage.toml" "\$REPORT/\$(basename "\$r")/"
+                  done
+                  true
+                  """)
+            println(f, "echo ", q("=== deleted on $(s.name) ==="))
+            site_step_survey(f, s)
+        end
+    end
+    bundle_steps(s, name; io)
+    level === :all && println(io, "then `simlaunch list` shows it gone, and this machine's copy of its report tree goes too")
+    return name
+end
+
+"Whether a job of a spec has run on a relay site, as the report tree's copy shows."
+function relay_started(s::Site, study, job)
+    view = relay_view(s)
+    names = Set("$(job.name)-$(r.label)" for r in job.runs)
+    return any(run in names for (run, _) in run_files(view, study, "simwatch.toml"))
 end

@@ -171,8 +171,18 @@ differs; read it, push it and install it on the site as `~/bin/relay`.
   moves what came into `simlaunch-data/`.
 - A relay site compiles on its login node only, so every kind of node has
   the login node's architecture, `login_arch` in [`[julia]`](#julia).
-- `list`, `delete`, `resubmit`, `combine`, `after`, `check-restart` and
-  `usage --measure` do not work through a relay yet.
+- Every bundle's site step ends with a survey of what the site holds,
+  `from-<site>/holdings.txt`: `list` reads its copy and says how old it is,
+  and `delete` chooses from it.
+- `usage --measure` writes a bundle that measures every job directory
+  there; after the pull, `usage` shows its numbers.
+- `delete` asks here, then writes a bundle that deletes there. Its site step
+  refuses while a job of the study is queued or running, and prints what it
+  deletes. After the pull of a whole study's deletion, `list` drops the
+  report tree's copy here; `delete` again takes the snapshot.
+- `resubmit` reads the report tree to see that the spec has run, then
+  writes a bundle as `submit` does.
+- `combine`, `after` and `check-restart` do not work through a relay yet.
 
 PLAN.md, "Sites without ssh: the relay", has the design.
 
@@ -253,7 +263,7 @@ queues = [{ partition = "h200q", max_time = "24:00:00" }]
 | `cores` | required | Cores per GPU |
 | `request_cores` | `true` | `false`: the site hands out the cores with the GPU; none are asked for |
 | `mem` | none | Memory per GPU, such as `"64G"`; without it none is asked for |
-| `max` | none | The most GPUs of a job |
+| `max` | none | The most GPUs of a job. Where a job gets whole nodes (`request = ""`) and runs their GPUs with `launch`, a node's GPUs: a job of more is that many whole nodes |
 | `launch` | none | The `srun` step a run of a GPU job starts under, per task: `%d` its GPUs, `%c` their cores, `%t` the step's tasks and `%n` its nodes. Frontier's: `"srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=%d --gpu-bind=closest"`. A run without ranks is one task, with all the job's GPUs or, side by side with others, its share; a run with ranks is a task per rank, each with its share, and its recipe's launcher arguments follow. Without `%t`, a run with MPI ranks is refused |
 
 A queue belongs to one kind of node, and `--queue` names a queue of the

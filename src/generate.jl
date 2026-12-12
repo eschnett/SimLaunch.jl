@@ -126,7 +126,7 @@ function run_command(job::Job, r::Run)
         rec = site.mpi[r.mpi]
         if rec.launcher == "srun" && !isempty(launch)
             # each rank a task of the run's step, with its GPUs and their cores; srun takes options in any order
-            append!(words, launch_words(job; tasks = r.ranks, nodes = r.nodes, gpus = job.gpus ÷ r.ranks))
+            append!(words, launch_words(job; tasks = r.ranks, nodes = r.nodes, gpus = step_gpus(job, r)))
             append!(words, q.(rec.launcher_args), q.(r.launcher_args))
             push!(words, "--kill-on-bad-exit=1")
         elseif rec.launcher == "srun"
@@ -156,7 +156,7 @@ function run_command(job::Job, r::Run)
         end
     elseif !isempty(launch)
         # runs side by side: each its share of the GPUs, on GPUs of its own
-        append!(words, launch_words(job; tasks = 1, gpus = job.mode === :parallel ? job.gpus ÷ length(job.runs) : job.gpus))
+        append!(words, launch_words(job; tasks = 1, gpus = step_gpus(job, r)))
     elseif job.pin
         push!(words, "srun")
         (job.nodes > 1 || job.tasks > 1) && push!(words, "--nodes=1", "--ntasks=1", "--cpus-per-task=$(job.cores)")

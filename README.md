@@ -109,8 +109,9 @@ Frontier (OLCF) comes too, reached through a relay instead of ssh, since
 every login there needs a one-time code: SimLaunch writes bundles that you
 carry over with Globus and run there with a reviewed script, and reads what
 comes back ([`SITES.md`](SITES.md#connect)). TreeAMR's GPU tests have run
-there this way. Its profile also has an MPI recipe for Cray MPICH, one rank
-per GCD, that has not run there yet.
+there this way, side by side on two GCDs, and its MPI+GPU acceptance run
+with Cray MPICH on one node and on two, one rank per GCD. `list`, `usage
+--measure` and `delete` work through the relay too.
 
 A profile for another cluster goes into the same directory.
 [`SITES.md`](SITES.md) is the reference: where profiles are looked for,

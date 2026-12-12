@@ -20,6 +20,11 @@ function resubmit(study::AbstractString, spec::AbstractString; site::AbstractStr
     job = only(load_jobs(study, s, [spec]; only_runs = get(kw, :only_runs, String[])))
     job.checkpoints || fail("$spec has no checkpoints: there is nothing to continue. `simlaunch submit` runs it again, in a new directory.")
     check_connection(s)
+    if isrelay(s)
+        relay_started(s, study, job) ||
+            fail("no job of spec $(job.name) has run on $(s.name) yet, as the last pull shows; start it with `simlaunch submit`")
+        return submit(study, spec; site, kw...)
+    end
     scratch = study_scratch(s, study)
     started = strip(readsite(s, "cd $(q(scratch)) 2>/dev/null || exit 0; ls -d " *
                                 join(["$(q("$(job.name)-$(r.label)"))/[0-9m]*" for r in job.runs], " ") *
