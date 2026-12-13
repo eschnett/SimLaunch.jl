@@ -790,14 +790,16 @@ MPICH_jll, or the name of another binary MPIPreferences knows.
 | Nibi | `mpiabi` | Open MPI 4.1.5 of StdEnv/2023 | `srun --mpi=pmix` | `jll` |
 | Fir | `mpiabi` | Open MPI 4.1.5 of StdEnv/2023 | `srun --mpi=pmix` | `jll` |
 | Rorqual | `mpiabi` | Open MPI 4.1.5 of StdEnv/2023 | `srun --mpi=pmix` | `jll` |
-| Rorqual GPU jobs | `mpiabi`, in the h100 kind's `launch` | the same, with `cuda/12.9` | `srun --gpus-per-task --gpu-bind=none --mpi=pmix` | |
+| Rorqual, Nibi, Fir: GPU jobs | `mpiabi`, in the h100 kind's `launch` | the same, with `cuda/12.9` | `srun --gpus-per-task --gpu-bind=none --mpi=pmix` | |
 
 On the Alliance sites the recipe names a copy of Julia patched with
 `setrpaths.sh`, since juliaup's cannot load libraries of the site's software
 stack (on Rorqual, 2026-12-12: the wrapper needs `libze_loader.so.1`, which
-only the prefix's loader finds). Nibi's and Fir's GPU jobs have no recipe with an
-`mpiexec` yet; Rorqual's start their ranks with `srun`, through the h100 kind's
-`gpus.launch`, as Frontier's do.
+only the prefix's loader finds). The GPU jobs of Rorqual, Nibi and Fir start
+their ranks with `srun`, through the h100 kind's `gpus.launch`, as Frontier's
+do; Trillium GPU's and Symmetry's with the wrapper's `mpiexec`. Every GPU
+recipe sets `JULIA_CUDA_MEMORY_POOL=none` (see "CUDA.jl's memory pool and
+UCX").
 
 The defaults ran on 2026-11-17 with a toy study whose spec names no recipe:
 a ring exchange and a reduction over four ranks, and in a GPU job two ranks
@@ -849,9 +851,8 @@ and all its threads to one core. What is left open:
 - `JULIA_CUDA_MEMORY_POOL=none` is what MPI.jl's "Known issues" ask for with
   a CUDA-aware MPI (CUDA.jl's allocator against the library's `cuIpc*`
   calls; the symptoms are `cuIpcGetMemHandle failed` or a segmentation
-  fault in `gdr_pin_buffer`). The toy run did not need it. It is not in the
-  recipe: a run that hands device buffers to MPI sets it in its `vars` if
-  it meets those symptoms.
+  fault in `gdr_pin_buffer`). The toy run did not need it. It is in the
+  GPU recipes now, since 2026-12-13, for speed: see the next paragraph.
 - The HPC-X module puts its own CUDA 12 libraries on the library path, and
   CUDA.jl, with its own 13.4 runtime, then warns that `libcusparse.so.12`
   and `libnvJitLink.so.12` "were loaded from a system path". The runs
@@ -859,6 +860,37 @@ and all its threads to one core. What is left open:
   (`CUDA.set_runtime_version!(local_toolkit = true)`, a step of `prepare`
   as `set_mpi.jl` is for MPI, with a key in the recipe) is the answer if a
   real code trips over the mixture; it is not implemented.
+
+**CUDA.jl's memory pool and UCX.** With CUDA.jl's default stream-ordered
+pool, UCX takes a device buffer for `cuda-managed` memory, never maps it
+through `cuda_ipc`, and stages every message through the host; with
+`JULIA_CUDA_MEMORY_POOL=none` it sees plain `cuda` memory and copies GPU to
+GPU over NVLink (`UCX_PROTO_INFO=y` names both). Found on Rorqual, then
+measured on every GPU site on 2026-12-13 with a probe of four ranks on four
+GPUs of one node (a ping-pong between rank 0 and each other rank, and a
+ring exchange in which every rank sends to both neighbours at once):
+
+| Site | MPI, UCX | GPUs, link | Job | 16 MiB between two GPUs, pool / none | Ring of 16 MiB, pool / none |
+| --- | --- | --- | --- | --- | --- |
+| Rorqual | Open MPI 4.1.5, UCX 1.14.1 | 4 H100, NV6 | see "What has run where" | 35 / 123 GB/s | 2181 / 184 µs |
+| Trillium GPU | the same | 4 H100, NV6 | 1555790 | 24 / 123 GB/s | 2779 / 151 µs |
+| Nibi | the same | 4 of 8 H100, NV18 | 30301117 | 39 / 320 GB/s | 2575 / 184 µs |
+| Fir | the same | 4 H100, NV6 | 10457895 | 24 / 123 GB/s | 2695 / 151 µs |
+| Symmetry | HPC-X 2.20: Open MPI 4.1.7, UCX 1.17.0 | 4 of 8 H200, NV18 | 637692 | 39 / 320 GB/s | 2337 / 191 µs |
+
+Small messages are not helped: in the four-rank runs 8 B between device
+buffers take 15 to 17 µs a way either way, against 0.6 µs between host
+buffers. Without the pool a
+device ping-pong at 64 KiB is already as fast as a host one. CUDA.jl's own
+`copyto!` between two GPUs in one process is slowed by the pool too (23 to
+38 GB/s against 132 on NV6 and 386 on NV18): pool memory is not open to the
+other GPUs. TreeAMR's MPI+GPU run on Rorqual gained 11% at 4 GPUs. The
+variable costs nothing in a CPU job, so the recipes that serve both set it
+always. One run on Fir chose otherwise: with `UCX_PROTO_ENABLE=y` (the new
+protocol selection, which `UCX_PROTO_INFO` needs and UCX 1.14 does not use
+by default) two ranks sent GPU to GPU through the InfiniBand cards
+(GPUDirect RDMA, 21 GB/s); with UCX's default selection, as in a job, the
+same messages took `cuda_ipc`.
 
 **Escape hatch.** `sbatch_args` adds lines to the batch header as written,
 a run's `prefix` is put before its Julia command, each word quoted, and
@@ -1883,9 +1915,21 @@ Milestones 1 to 3 of the plan's four are implemented.
     with a toy project, MPI ranks on one and two nodes under MPICH_jll and
     under the system's Open MPI, each rank on its NUMA domain.
   - `fir`: S1's sweep from the same spec, with the same results, and the
-    octant row below on one H100, after a precompile job on a GPU node.
+    octant row below on one H100, after a precompile job on a GPU node. On
+    2026-12-13 the MPI probe of "CUDA.jl's memory pool and UCX" on four
+    H100s of fc10110 (job 10457895, after precompile job 10450455, which
+    waited 55 minutes for a node): four ranks under the default recipe, as
+    tasks of the h100 kind's new `launch` with `--gpu-bind=none`, each saw
+    the step's four GPUs. The first run of the recipe under `srun` in a GPU
+    job. Not yet run on Fir or Nibi: a CPU job with the recipe, which now
+    loads `cuda/12.9` (on Rorqual that passed, 29311448).
   - `nibi`: S1's sweep from the same spec, with the same results, after a
-    precompile job on a compute node.
+    precompile job on a compute node. On 2026-12-13 the MPI probe of
+    "CUDA.jl's memory pool and UCX" on four H100s of g21 (job 30301117,
+    after precompile job 30298664): four ranks under the default recipe, as
+    tasks of the h100 kind's new `launch` with `--gpu-bind=none`, each saw
+    the step's four GPUs, and device messages went over `cuda_ipc` once the
+    pool was off.
   - `rorqual`: a toy project on one CPU node (rc13031, `znver4`, 192
     threads), job 29231941 of 1 h, 2026-12-12, after `prepare` compiled on
     the login node (rorqual1, the same EPYC 9654); and one H100 (rg31701,
@@ -1934,15 +1978,20 @@ Milestones 1 to 3 of the plan's four are implemented.
     passed and the 16-rank benchmark within 3% of 29232654; and a CUDA run
     without MPI on one H100 inside the `launch` step (29311349).
   - `trillium-gpu`: a TreeGeneralizedHarmonic octant row on one H100, in the
-    `cuda` environment.
+    `cuda` environment; and on 2026-12-13 the MPI probe of "CUDA.jl's memory
+    pool and UCX" on the four H100s of trig0039, in `debug_full_node` (job
+    1555790), under the wrapper's `mpiexec`.
   - `symmetry` (not a public cluster; its profile is not part of
     SimLaunch): the same row on one H200, after a precompile job on an H200
     node; TreeWaveOLDG's thread scan on an AMD node; and, with a toy
     project, a chain of three jobs, `check-restart`, a stopped job that
     submits its successor, and MPI ranks on one and two nodes under three
     recipes, each rank on its NUMA domain; two MPI ranks with one H200
-    each, under MPICH_jll and under HPC-X with device buffers; and TreeAMR's
-    nested benchmark for two variants on one node.
+    each, under MPICH_jll and under HPC-X with device buffers; TreeAMR's
+    nested benchmark for two variants on one node; and on 2026-12-13 the MPI
+    probe of "CUDA.jl's memory pool and UCX" on four H200s of cn111 in
+    `h200q` (job 637692, after precompile job 637618), after which the
+    profile's `mpiabi` and `hpcx` recipes set `JULIA_CUDA_MEMORY_POOL=none`.
   - `frontier`, through the relay: TreeAMR's GPU tests (`gpu_tests`, gate
     tier, on the device only) in Float64 and Float32 on one MI250X GCD of
     frontier06554 (EPYC 7A53), job 6156150 in the `debug` QOS, 2026-12-11.

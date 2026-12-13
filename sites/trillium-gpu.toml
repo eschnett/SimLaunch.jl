@@ -52,7 +52,11 @@ julia = "<a Julia that can load the cluster's MPI: a copy patched with setrpaths
 modules = ["StdEnv/2023", "cuda/12.9"]   # StdEnv sets the OMPI_MCA variables that keep Open MPI off libfabric; cuda swaps in the UCX that knows device memory
 launcher = "mpiexec"
 launcher_args = ["--bind-to", "none"]  # else Open MPI binds a rank, and all its threads, to one core
-env = { OMP_NUM_THREADS = "1" }
+# Without CUDA.jl's stream-ordered pool, device buffers are plain device memory, which UCX
+# moves over NVLink (cuda_ipc); pool memory it takes for cuda-managed and stages through the
+# host. Between two H100s at 16 MiB 123 against 24 GB/s; a 4-rank exchange 151 against 2779 µs
+# (probe job 1555790, 2026-12-13).
+env = { OMP_NUM_THREADS = "1", JULIA_CUDA_MEMORY_POOL = "none" }
 [mpi.mpiabi.preferences]
 library_names = ["<your build of mpi_abi_wrapper: .../lib64/libmpi_abi.so>"]
 mpiexec = "<your build of mpi_abi_wrapper: .../bin/mpiexec>"

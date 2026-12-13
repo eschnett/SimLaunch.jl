@@ -27,9 +27,14 @@ header = ["--exclusive", "--mem=0"]
 arch = "granite"
 max_time = "7-00:00:00"
 
-[[slurm.nodes]]                        # H100, 80 GB; not yet run through SimLaunch
+[[slurm.nodes]]                        # H100 SXM, 80 GB, 8 per node, NVLink (NV18) between all of them
 name = "h100"
-gpus = { request = "--gpus=h100:%d", cores = 12, mem = "120G", max = 8 }   # per GPU: at most 14 cores, about 250G
+# A run takes its GPUs from an srun step, `launch`; its ranks are the step's tasks, under the
+# default recipe, as on Rorqual. The GPUs are typed, as in `request`: Slurm refuses a mix.
+# --gpu-bind=none: each task sees all the step's GPUs and a rank takes its own by local rank,
+# so CUDA IPC reaches every other GPU. Four ranks on four H100s ran on 2026-12-13 (30301117).
+gpus = { request = "--gpus=h100:%d", cores = 12, mem = "120G", max = 8,   # per GPU: at most 14 cores, about 250G
+         launch = "srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=h100:%d --gpu-bind=none" }
 arch = "h100"
 max_time = "7-00:00:00"
 
@@ -55,13 +60,20 @@ env = { OMP_NUM_THREADS = "1" }
 
 # Open MPI 4.1.5 of StdEnv/2023 through mpi_abi_wrapper. juliaup's Julia cannot
 # load it; the patched one can. Four ranks ran on one node on 2026-11-17 (job 27652961).
+# It serves GPU jobs too: their ranks are the tasks of the h100 kind's `launch`.
 [mpi.mpiabi]
 binary = "system"                      # the site's own MPI
 julia = "<a Julia that can load the cluster's MPI: a copy patched with setrpaths.sh>"
-modules = ["StdEnv/2023"]              # also sets the OMPI_MCA variables that keep Open MPI off libfabric
-launcher = "srun"
+# StdEnv/2023 also sets the OMPI_MCA variables that keep Open MPI off libfabric; cuda/12.9:
+# ucx-cuda, for device buffers in GPU jobs
+modules = ["StdEnv/2023", "cuda/12.9"]
+launcher = "srun"                      # in a GPU job, inside the h100 kind's `launch`
 launcher_args = ["--mpi=pmix"]
-env = { OMP_NUM_THREADS = "1" }
+# Without CUDA.jl's stream-ordered pool, device buffers are plain device memory, which UCX
+# moves over NVLink (cuda_ipc); pool memory it takes for cuda-managed and stages through the
+# host. Between two H100s at 16 MiB 320 against 39 GB/s; a 4-rank exchange 184 against
+# 2575 µs (probe job 30301117, 2026-12-13).
+env = { OMP_NUM_THREADS = "1", JULIA_CUDA_MEMORY_POOL = "none" }
 [mpi.mpiabi.preferences]
 library_names = ["<your build of mpi_abi_wrapper: .../lib64/libmpi_abi.so>"]
 mpiexec = "<your build of mpi_abi_wrapper: .../bin/mpiexec>"
