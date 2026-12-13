@@ -90,7 +90,7 @@ The job's own log is `<scratch>/<study>/logs/<spec>-<job ID>.out`.
 
 A site is the laptop or a cluster, described by a profile, a TOML file.
 `simlaunch sites` lists them. The profile `local` works as it is. Profiles
-of Trillium, Nibi and Fir come with SimLaunch; they need your account and
+of Trillium, Nibi, Fir and Rorqual come with SimLaunch; they need your account and
 your directories, in a file of your own:
 
 ```toml

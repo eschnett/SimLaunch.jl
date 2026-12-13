@@ -90,8 +90,10 @@ function recipe_setup(io::IO, site::Site, recipe; indent = "")
     isempty(recipe) && return
     rec = site.mpi[recipe]
     if !isempty(rec.modules)
-        # `module` reads unset variables
-        println(io, indent, "set +u; module load ", join(q.(rec.modules), " "), "; set -u")
+        # `module` reads unset variables. One `module load` a module, as a site's own: a
+        # module that only a module before it makes available, such as Rorqual's
+        # `cuda/13.3` after `StdEnv/2026`, is refused in the same `module load`.
+        println(io, indent, "set +u; ", join(("module load $(q(m)); " for m in rec.modules)), "set -u")
     end
     for (k, v) in sort!(collect(rec.env))
         println(io, indent, "export $k=$(q(v))")
