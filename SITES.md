@@ -89,13 +89,19 @@ library_names = ["/home/USER/openmpi-4.1.5-mpi-abi/lib64/libmpi_abi.so"]
 mpiexec = "/home/USER/openmpi-4.1.5-mpi-abi/bin/mpiexec"
 ```
 
-On Rorqual one recipe serves CPU and GPU jobs. In a GPU job a run's ranks are
-the tasks of an `srun` step, the h100 kind's `gpus.launch`, in which every task
-sees all the step's GPUs; the recipe loads `cuda/12.9`, for device buffers,
-and sets `JULIA_CUDA_MEMORY_POOL=none`, which lets them go over NVLink. A run
-without ranks that starts its own `mpiexec` is one task of such a step:
-Open MPI then counts one slot, and needs
-`OMPI_MCA_rmaps_base_oversubscribe=1` for more ranks.
+On Rorqual, Nibi and Fir one recipe serves CPU and GPU jobs. In a GPU job a
+run's ranks are the tasks of an `srun` step, the h100 kind's `gpus.launch`,
+in which every task sees all the step's GPUs; the recipe loads `cuda/12.9`,
+for device buffers. A run without ranks that starts its own `mpiexec` is one
+task of such a step: Open MPI then counts one slot, and needs
+`OMPI_MCA_rmaps_base_oversubscribe=1` for more ranks. Trillium's GPU
+cluster runs its ranks under the wrapper's `mpiexec`.
+
+Every recipe that can carry device buffers sets
+`JULIA_CUDA_MEMORY_POOL=none`. With CUDA.jl's default memory pool, UCX
+sends each message between GPUs through the host, at a fifth to an eighth
+of NVLink's speed; without it, GPU to GPU. A recipe of your own for GPU jobs
+needs it too.
 
 ## A profile on top of another
 
