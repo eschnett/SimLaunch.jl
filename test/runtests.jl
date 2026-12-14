@@ -149,7 +149,7 @@ end
           """)
     # a cluster that does not exist, and the package's profiles with a user's part filled in
     cp(joinpath(@__DIR__, "sites", "kepler.toml"), joinpath(sites, "kepler.toml"))
-    for name in ("trillium", "trillium-gpu", "nibi", "fir")
+    for name in ("trillium", "trillium-gpu", "nibi", "fir", "rorqual")
         write(joinpath(sites, "$name.toml"), """
               base = "$name"
               [paths]
@@ -543,8 +543,11 @@ end
             @test tri.account == "def-user" && tri.code == "/home/user/studies" && only(tri.types).cores == 192 && tri.mpi_default == "mpiabi"
             @test tri.mpi["mpiabi"].modules == ["StdEnv/2023"] && isempty(tri.mpi["mpiabi"].unset)
             @test tri.mpi["mpiabi"].preferences["abi"] == "MPIABI" && startswith(tri.mpi["mpiabi"].preferences["mpiexec"], "/home/user/")
+            # a recipe's modules are loaded one at a time: one may exist only after another
+            setup = sprint(io -> SimLaunch.recipe_setup(io, load_site("trillium-gpu"), "mpiabi"))
+            @test occursin("set +u; module load StdEnv/2023; module load cuda/12.9; set -u\n", setup)
             @test SimLaunch.read_profile("trillium")[2] == [joinpath(sites, "trillium.toml"), joinpath(pkgdir(SimLaunch), "sites", "trillium.toml")]
-            @test issubset(["cluster", "fir", "kepler", "local", "nibi", "trillium", "trillium-gpu"], SimLaunch.known_sites())
+            @test issubset(["cluster", "fir", "kepler", "local", "nibi", "rorqual", "trillium", "trillium-gpu"], SimLaunch.known_sites())
             write(joinpath(sites, "mine.toml"), "base = \"trillium\"\n[slurm]\naccount = \"def-other\"\n")   # on top of the user's
             @test load_site("mine").account == "def-other" && load_site("mine").code == "/home/user/studies"
             write(joinpath(sites, "mine.toml"), "base = \"nowhere\"\n")
@@ -555,7 +558,7 @@ end
             @test_throws "no profile for site" load_site("mine")
             # the package's profile of a public cluster leaves the account and the directories to the user
             withenv("SIMLAUNCH_SITES" => mkpath(joinpath(root, "nosites"))) do
-                @test SimLaunch.known_sites() == ["fir", "frontier", "local", "nibi", "trillium", "trillium-gpu"]
+                @test SimLaunch.known_sites() == ["fir", "frontier", "local", "nibi", "rorqual", "trillium", "trillium-gpu"]
                 why = try load_site("frontier"); "" catch err; err.msg end
                 @test occursin("`connect.relay`", why) && occursin("`connect.remote`", why) && occursin("`slurm.account`", why)
                 write(joinpath(root, "nosites", "frontier.toml"), """

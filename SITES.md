@@ -41,6 +41,7 @@ package: an update replaces them.
 | `trillium`, `trillium-gpu` | Trillium (Alliance / SciNet), its CPU and its GPU cluster |
 | `nibi` | Nibi (Alliance / SHARCNET) |
 | `fir` | Fir (Alliance / SFU) |
+| `rorqual` | Rorqual (Alliance / Calcul Québec) |
 | `frontier` | Frontier (OLCF), through a relay, not ssh: see [`[connect]`](#connect) |
 
 A cluster's profile describes the cluster, not you. What only you know is
@@ -71,7 +72,7 @@ once on the cluster, so it has placeholders too: a Julia that can load the
 cluster's libraries, and
 [mpi_abi_wrapper](https://github.com/eschnett/mpi_abi_wrapper) built
 against the cluster's Open MPI. Until then the default recipe of
-Trillium, Nibi and Fir is `jll`, which needs neither and is several times
+Trillium, Nibi, Fir and Rorqual is `jll`, which needs neither and is several times
 slower between nodes. Trillium's GPU profile has no `jll` recipe: its
 default is `mpiabi`, so a run with ranks there needs it set up. A run that
 asks for `mpiabi` before it is set up is refused. To set it up, add to your
@@ -87,6 +88,14 @@ julia = "~/julia-1.13.4-trillium/bin/julia"
 library_names = ["/home/USER/openmpi-4.1.5-mpi-abi/lib64/libmpi_abi.so"]
 mpiexec = "/home/USER/openmpi-4.1.5-mpi-abi/bin/mpiexec"
 ```
+
+On Rorqual one recipe serves CPU and GPU jobs. In a GPU job a run's ranks are
+the tasks of an `srun` step, the h100 kind's `gpus.launch`, in which every task
+sees all the step's GPUs; the recipe loads `cuda/12.9`, for device buffers,
+and sets `JULIA_CUDA_MEMORY_POOL=none`, which lets them go over NVLink. A run
+without ranks that starts its own `mpiexec` is one task of such a step:
+Open MPI then counts one slot, and needs
+`OMPI_MCA_rmaps_base_oversubscribe=1` for more ranks.
 
 ## A profile on top of another
 
@@ -344,7 +353,7 @@ Each recipe is a table `[mpi.<name>]`:
 | `launcher_args` | none | Arguments of the launcher, such as `["--mpi=pmix"]` |
 | `multi_node` | `true` under `srun` | Whether the recipe can start ranks on several nodes |
 | `implementation` | from `binary` | `"openmpi"` (Open MPI, HPC-X) or `"mpich"` (MPICH, Intel MPI, MVAPICH: Hydra's `mpiexec`). It says how an `mpiexec` is told the run's nodes and ranks per node. Known for `"jll"`, `"MPICH_jll"` and `"OpenMPI_jll"`; a recipe with `launcher = "mpiexec"` and `multi_node = true` needs it otherwise |
-| `modules` | none | Environment modules for a run with this recipe |
+| `modules` | none | Environment modules for a run with this recipe, loaded one after the other in this order, so that one may need the one before it: Rorqual's `["StdEnv/2026", "cuda/13.3"]` |
 | `julia` | `[julia] bin` | A Julia that can load the site's MPI |
 | `env` | none | Variables exported for a run with this recipe |
 | `preferences` | none | A table: the keywords of `MPIPreferences.use_system_binary`, such as `library_names`, `mpiexec` and `abi` |

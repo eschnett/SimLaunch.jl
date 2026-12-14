@@ -1,0 +1,87 @@
+# Rorqual (Alliance / Calcul Québec, ÉTS Montreal).
+# From the Alliance's documentation (docs.alliancecan.ca/wiki/Rorqual) and the login
+# node (sinfo, lscpu) on 2026-12-12. A CPU job ran on 2026-12-12 (29231941), after
+# prepare compiled on the login node, and a one-H100 job (29232150) after a precompile
+# job on a GPU node (29232015).
+name = "rorqual"
+
+[connect]
+host = "rorqual"
+check = "ssh -O check rorqual"         # MFA: never open a new connection
+hint = "run: ssh -fN rorqual"
+
+# The entries in <...> are yours to give, in a profile of your own that starts
+# with `base = "rorqual"`: see SITES.md.
+[paths]
+code = "<a directory for the studies' sources, such as /home/USER/simlaunch/studies>"   # home has 50 GB and 500K files: sources only
+scratch = "<a directory for the runs' output, such as /scratch/USER/simlaunch/studies>"
+
+[slurm]
+account = "<your Slurm account, such as def-NAME>"
+
+# Kinds of node, in the order of preference. No queues: the submit filter chooses the
+# partition, by time and size; shorter starts sooner: 3 h, 12 h, 24 h, 3 d, 7 d bins.
+# The documentation asks for jobs of at least 1 h (5 min for a test job); a job of
+# 10 min ran on 2026-12-12 (29234838).
+[[slurm.nodes]]
+name = "cpu"
+cores = 192
+numa = 8                               # 4 per socket, 24 cores each; one L3 per 8 cores
+mem = "768000M"
+header = ["--exclusive", "--mem=0"]
+arch = "zen4"                          # 2× AMD EPYC 9654 (Genoa)
+max_time = "7-00:00:00"
+
+[[slurm.nodes]]                        # H100 SXM, 80 GB, 4 per node; a one-GPU job ran on 2026-12-12 (29232150)
+name = "h100"
+# A run takes its GPUs from an srun step, `launch`; its ranks are the step's tasks, under the
+# default recipe. The GPUs are typed, as in `request`: Slurm refuses a mix. --gpu-bind=none: each
+# task sees all the step's GPUs and a rank takes its own by local rank, so CUDA IPC reaches every
+# other GPU over NVLink. With --gpu-bind=closest a task saw only the pair nearest its cores, and
+# messages between the pairs went through the host (32 against 123 GB/s; probe jobs 29302957,
+# 29303724, 2026-12-13). TreeAMR's MPI+GPU run: direct at 4 GPUs as fast as under mpiexec
+# (two-level rhs 2.84 ms, job 29308297).
+gpus = { request = "--gpus=h100:%d", cores = 16, mem = "120G", max = 4, launch = "srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=h100:%d --gpu-bind=none" }   # per GPU: 16 cores, 128000M
+arch = "sapphire"
+max_time = "7-00:00:00"
+
+# Architectures: name = JULIA_CPU_TARGET.
+[arch]
+zen4 = "native"                        # the login and CPU nodes: 2× EPYC 9654
+sapphire = "native"                    # GPU nodes: 2× Xeon Gold 6448Y
+
+[julia]
+bin = "~/.juliaup/bin/julia"
+modules = []
+login_arch = "zen4"                    # so the login node compiles for the CPU nodes
+precompile_tasks = 8                   # login nodes are shared
+precompile_time = "1:00:00"            # the documentation's shortest job
+compute_internet = false               # compute nodes cannot reach the internet
+
+[mpi]
+default = "jll"                        # for a run that names no recipe; `mpiabi` is faster once it is set up
+
+[mpi.jll]                              # MPICH_jll: much slower between nodes than the system's
+launcher = "srun"
+launcher_args = ["--mpi=pmi2"]
+env = { OMP_NUM_THREADS = "1" }
+
+# Open MPI 4.1.5 of StdEnv/2023 (loaded at login; built with UCX) through
+# mpi_abi_wrapper 1.2.1, as on Fir and Nibi. juliaup's Julia cannot load it (the
+# wrapper needs libze_loader.so.1, which only the software stack's loader finds);
+# the patched one can. On 2026-12-12 TreeAMR's mpi_tests passed and bench/mpi.jl
+# ran 16 ranks on two nodes (job 29232654).
+[mpi.mpiabi]
+binary = "system"                      # the site's own MPI
+julia = "<a Julia that can load the cluster's MPI: a copy patched with setrpaths.sh>"
+modules = ["StdEnv/2023", "cuda/12.9"]   # cuda/12.9: ucx-cuda, for device buffers in GPU jobs; harmless in CPU jobs
+launcher = "srun"                      # in a GPU job, inside the h100 kind's `launch`
+launcher_args = ["--mpi=pmix"]
+# without CUDA.jl's stream-ordered pool, device buffers are plain device memory, which UCX
+# moves over NVLink (cuda_ipc); pool memory it takes for cuda-managed and stages through the host
+env = { OMP_NUM_THREADS = "1", JULIA_CUDA_MEMORY_POOL = "none" }
+[mpi.mpiabi.preferences]
+library_names = ["<your build of mpi_abi_wrapper: .../lib64/libmpi_abi.so>"]
+mpiexec = "<your build of mpi_abi_wrapper: .../bin/mpiexec>"
+abi = "MPIABI"
+

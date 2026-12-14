@@ -32,8 +32,8 @@ run where.
 ## Summary
 
 SimLaunch is one small command-line tool, `simlaunch`, that takes a Julia
-project from the laptop to any of seven sites and back: `local`, `symmetry`,
-`nibi`, `fir`, `trillium` (CPU), `trillium-gpu` and, through a relay,
+project from the laptop to any of eight sites and back: `local`, `symmetry`,
+`nibi`, `fir`, `rorqual`, `trillium` (CPU), `trillium-gpu` and, through a relay,
 `frontier`. It copies an immutable snapshot
 of every modified package, instantiates and precompiles in the right place,
 generates the batch script from a short job spec and a site profile, submits
@@ -789,10 +789,15 @@ MPICH_jll, or the name of another binary MPIPreferences knows.
 | Trillium GPU | `mpiabi` | the same, built with CUDA | `mpiexec` | |
 | Nibi | `mpiabi` | Open MPI 4.1.5 of StdEnv/2023 | `srun --mpi=pmix` | `jll` |
 | Fir | `mpiabi` | Open MPI 4.1.5 of StdEnv/2023 | `srun --mpi=pmix` | `jll` |
+| Rorqual | `mpiabi` | Open MPI 4.1.5 of StdEnv/2023 | `srun --mpi=pmix` | `jll` |
+| Rorqual GPU jobs | `mpiabi`, in the h100 kind's `launch` | the same, with `cuda/12.9` | `srun --gpus-per-task --gpu-bind=none --mpi=pmix` | |
 
 On the Alliance sites the recipe names a copy of Julia patched with
 `setrpaths.sh`, since juliaup's cannot load libraries of the site's software
-stack. Nibi's and Fir's GPU jobs have no recipe with an `mpiexec` yet.
+stack (on Rorqual, 2026-12-12: the wrapper needs `libze_loader.so.1`, which
+only the prefix's loader finds). Nibi's and Fir's GPU jobs have no recipe with an
+`mpiexec` yet; Rorqual's start their ranks with `srun`, through the h100 kind's
+`gpus.launch`, as Frontier's do.
 
 The defaults ran on 2026-11-17 with a toy study whose spec names no recipe:
 a ring exchange and a reduction over four ranks, and in a GPU job two ranks
@@ -1881,6 +1886,53 @@ Milestones 1 to 3 of the plan's four are implemented.
     octant row below on one H100, after a precompile job on a GPU node.
   - `nibi`: S1's sweep from the same spec, with the same results, after a
     precompile job on a compute node.
+  - `rorqual`: a toy project on one CPU node (rc13031, `znver4`, 192
+    threads), job 29231941 of 1 h, 2026-12-12, after `prepare` compiled on
+    the login node (rorqual1, the same EPYC 9654); and one H100 (rg31701,
+    `sapphirerapids`, 16 threads) in the `cuda` environment, job 29232150,
+    after a precompile job on a GPU node that found CUDA 13.5's runtime
+    artifact without the compute nodes' internet. Then, after `mpiabi` was
+    set up (Open MPI 4.1.5 through mpi_abi_wrapper 1.2.1), TreeAMR's gate-tier
+    `mpi_tests` (passed in 224 s) and `bench/mpi.jl` at 16 ranks of 8
+    threads on two nodes, one rank per NUMA domain, in job 29232654.
+    With a profile of the session's own (`base = "rorqual"`, the recipe
+    under the wrapper's `mpiexec` with `cuda/12.9`), TreeAMR's MPI+GPU run
+    on four H100s of rg31602 (job 29235185): the device tests at 2, 3 and 4
+    ranks, staged and direct, in Float64 and Float32, and `bench/mpi.jl` at
+    1, 2 and 4 GPUs, all passed. CUDA.jl warned in each run that `ucx-cuda`
+    had loaded the module's `libcudart.so.12` beside its own 13.5. A job of
+    10 min (29234838) ran, though the documentation asks for 1 h.
+    `StdEnv/2026` (Open MPI 5.0.10, UCX 1.22.0, `cuda/13.3`, a wrapper and a
+    Julia patched for `gentoo/2026`) passed the same run (29241913); with
+    CUDA.jl on the module's toolkit (`local = "true"` for `CUDA_Runtime_jll`
+    and `CUDA_Compiler_jll`, both in the environment's `[extras]`, which
+    SimLaunch cannot write yet) the warning went (29249397). Direct device
+    messages were no faster than staged ones: UCX takes the memory of
+    CUDA.jl's stream-ordered pool for `cuda-managed` and stages it through
+    the host (35 GB/s between GPUs that NVLink joins). With
+    `JULIA_CUDA_MEMORY_POOL=none` it uses `cuda_ipc`: on `StdEnv/2023` 123
+    GB/s and 3.6 µs, a four-rank exchange of 16 MiB 184 µs instead of 2181;
+    on `StdEnv/2026` 86 GB/s but 65–90 µs a message (probes 29248980,
+    29248750, 29250183 and their `nopool` runs).
+    TreeAMR's MPI+GPU run without the pool (29254216): direct now beats
+    staged at 4 GPUs (two-level rhs 2.87 against 3.09 ms, 3.23 direct with
+    the pool; regrid 7.2 against 8.3 ms), as on Symmetry (2.76); the
+    messages were not most of a fill, so the gain is about 11%.
+    Then under `srun`, through the h100 kind's `gpus.launch`, with the default
+    recipe (job 29301047): the device tests passed, their own `mpiexec` one
+    task of a step with `OMPI_MCA_rmaps_base_oversubscribe=1`. With
+    `--gpu-bind=closest` a task saw only the GPU pair nearest its cores, and
+    CUDA IPC reached only the other GPU of the pair (two-level rhs 3.17 ms
+    direct at 4 GPUs; ping-pong 124 GB/s within a pair, 32 across); with
+    `--gpu-bind=none` every task sees the four, each rank takes its own, and
+    every pair gets 123 GB/s (probes 29302957 and 29303724, 2026-12-13).
+    TreeAMR's MPI+GPU run with `--gpu-bind=none` (29308297): all passed, and
+    direct at 4 GPUs is as fast as under the wrapper's `mpiexec` (two-level
+    rhs 2.84 ms, 2.87 in 29254216; staged 3.09).
+    With that final profile, the other combinations again: TreeAMR's CPU MPI
+    job on two nodes (29311448; the recipe now loads `cuda/12.9`), `mpi_tests`
+    passed and the 16-rank benchmark within 3% of 29232654; and a CUDA run
+    without MPI on one H100 inside the `launch` step (29311349).
   - `trillium-gpu`: a TreeGeneralizedHarmonic octant row on one H100, in the
     `cuda` environment.
   - `symmetry` (not a public cluster; its profile is not part of
