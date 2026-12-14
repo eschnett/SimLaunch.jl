@@ -41,8 +41,7 @@ name = "h100"
 # messages between the pairs went through the host (32 against 123 GB/s; probe jobs 29302957,
 # 29303724, 2026-12-13). TreeAMR's MPI+GPU run: direct at 4 GPUs as fast as under mpiexec
 # (two-level rhs 2.84 ms, job 29308297).
-gpus = { request = "--gpus=h100:%d", cores = 16, mem = "120G", max = 4,   # per GPU: 16 cores, 128000M
-         launch = "srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=h100:%d --gpu-bind=none" }
+gpus = { request = "--gpus=h100:%d", cores = 16, mem = "120G", max = 4, launch = "srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=h100:%d --gpu-bind=none" }   # per GPU: 16 cores, 128000M
 arch = "sapphire"
 max_time = "7-00:00:00"
 
