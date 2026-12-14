@@ -1921,15 +1921,19 @@ Milestones 1 to 3 of the plan's four are implemented.
     waited 55 minutes for a node): four ranks under the default recipe, as
     tasks of the h100 kind's new `launch` with `--gpu-bind=none`, each saw
     the step's four GPUs. The first run of the recipe under `srun` in a GPU
-    job. Not yet run on Fir or Nibi: a CPU job with the recipe, which now
-    loads `cuda/12.9` (on Rorqual that passed, 29311448).
+    job. Then a CPU job of four ranks on two nodes under the same recipe,
+    which now loads `cuda/12.9` also there (job 10460010): between the nodes
+    1.53 µs and 24.6 GB/s at 16 MiB, as without the module (1.47 µs, 24.6
+    GB/s, 2026-11-15).
   - `nibi`: S1's sweep from the same spec, with the same results, after a
     precompile job on a compute node. On 2026-12-13 the MPI probe of
     "CUDA.jl's memory pool and UCX" on four H100s of g21 (job 30301117,
     after precompile job 30298664): four ranks under the default recipe, as
     tasks of the h100 kind's new `launch` with `--gpu-bind=none`, each saw
     the step's four GPUs, and device messages went over `cuda_ipc` once the
-    pool was off.
+    pool was off. Then a CPU job of four ranks on two nodes under the same
+    recipe, with `cuda/12.9` (job 30303282): between the nodes 2.74 µs and
+    24.2 GB/s at 16 MiB, as without the module (2.64 µs, 24.2 GB/s).
   - `rorqual`: a toy project on one CPU node (rc13031, `znver4`, 192
     threads), job 29231941 of 1 h, 2026-12-12, after `prepare` compiled on
     the login node (rorqual1, the same EPYC 9654); and one H100 (rg31701,
