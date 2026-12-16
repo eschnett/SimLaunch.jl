@@ -346,6 +346,7 @@ since its jobs run where it compiles. A target does not start with
 | `precompile_time` | `"0:30:00"` | Time limit of a precompile job on a compute node |
 | `compute_internet` | `true` | `false`: compute nodes have no network, so `prepare` fetches everything and jobs run offline |
 | `registry_update` | `true` | `false`: `prepare` does not update the registry |
+| `preferences` | none | A table for each package, `[julia.preferences.<package>]`: its `uuid` and preferences that every environment `prepare` writes gets in its `LocalPreferences.toml` before a package is added, the package under `[extras]` if the environment does not name it otherwise. Frontier's sets `ROCm_Runtime`'s `local = true`, so that AMDGPU.jl uses the site's ROCm instead of downloading one. A project's own environment, a run with no `env` and no `julia`, is not written by `prepare` and does not get them; an environment prepared before they were set keeps what it has until it is written again |
 
 ### `[mpi]`
 

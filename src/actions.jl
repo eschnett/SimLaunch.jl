@@ -171,6 +171,9 @@ function prepare_script(site::Site, study, needed)
         println(io, "echo ", q("=== environment $(c.envdir): $(c.project)$(c.variant == "default" ? "" : " ($(c.variant))") and $(join(what, ", ")) ==="))
         println(io, "(")
         recipe_setup(io, site, c.mpi)
+        # the site's preferences go in before any package is added: Pkg reads them when it picks artifacts
+        isempty(site.preferences) ||
+            append!(packages, ["--preferences", sprint(io -> TOML.print(io, site.preferences; sorted = true))])
         println(io, "$julia --startup-file=no \"\$CODE\"/tools/make_env.jl \"\$CODE\"/$(q(variant_project(c.project, c.variant))) ",
                 "\"\$CODE\"/$(q(c.envdir)) $(join(q.(packages), " "))")
         if !isempty(c.mpi)

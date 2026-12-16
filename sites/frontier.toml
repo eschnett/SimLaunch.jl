@@ -52,10 +52,20 @@ zen3 = "znver3"
 
 [julia]
 bin = "~/.juliaup/bin/julia"
-modules = ["rocm/7.0.2"]               # AMDGPU.jl uses the system's ROCm
+modules = ["rocm/7.0.2"]               # AMDGPU.jl uses the system's ROCm, by [julia.preferences] below
 login_arch = "zen3"
 precompile_tasks = 8                   # login nodes are shared
 compute_internet = false               # not said in the guide: prepare fetches everything, and jobs run offline
+
+# AMDGPU.jl downloads AMD's ROCm (TheRock) as the artifact of its ROCm_Runtime,
+# unless that package's `local` preference is set before the package is added;
+# then it uses the site's, from the module above. It has to be the site's: Cray
+# MPICH's GTL links the system HIP, and AMDGPU's FAQ says two ROCm releases in
+# one process fail to start or miscompile. On 2026-12-16 AMDGPU 2.13.1 began
+# downloading the gfx90a bundle into the home depot, and its quota ended it.
+[julia.preferences.ROCm_Runtime]
+uuid = "3129f4d2-de71-4ff3-9833-76037e3ea355"
+local = true
 
 [mpi]
 default = "cray"                       # for a run that names no recipe

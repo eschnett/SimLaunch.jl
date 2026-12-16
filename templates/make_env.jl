@@ -1,18 +1,31 @@
 # Part of a SimLaunch study. Run as
-#     julia make_env.jl <project directory> <environment directory> [--test] <package>...
+#     julia make_env.jl <project directory> <environment directory> [--test] [--preferences <TOML>] <package>...
 # Writes an environment that holds the project, everything the project
 # depends on, and the named packages (CUDA, for example), then instantiates
 # it. With --test it also holds the project's test dependencies, those of
 # its test/Project.toml with their [compat] bounds, so that a suite or a
 # benchmark runs without Pkg.test. The project's own Project.toml is not
 # changed: CI must not install a device package.
+#
+# --preferences gives the site's preferences, a table for each package with
+# its `uuid`: they are written into the environment's LocalPreferences.toml,
+# and a package the environment does not name goes under [extras], before
+# any package is added, since Pkg reads them when it picks artifacts (AMDGPU's
+# ROCm_Runtime downloads a ROCm unless its `local` preference is set).
 
 using Pkg
 using TOML
 
 project_dir, env_dir = abspath(ARGS[1]), abspath(ARGS[2])
-with_test = "--test" in ARGS[3:end]
-extra = filter(!=("--test"), ARGS[3:end])
+args = ARGS[3:end]
+preferences = Dict{String,Any}()
+i = findfirst(==("--preferences"), args)
+if i !== nothing
+    preferences = TOML.parse(args[i + 1])
+    deleteat!(args, i:i+1)
+end
+with_test = "--test" in args
+extra = filter(!=("--test"), args)
 
 deps = Dict{String,Any}()
 sources = Dict{String,Any}()
@@ -80,9 +93,23 @@ for (name, bound) in bounded(test_compat)
 end
 
 mkpath(env_dir)
+written = Dict{String,Any}("deps" => deps, "sources" => sources, "compat" => compat)
+# Julia reads a preference only for a package the environment names
+extras = Dict{String,Any}(name => table["uuid"] for (name, table) in preferences
+                          if !haskey(deps, name) && !(name in extra))
+isempty(extras) || (written["extras"] = extras)
 open(joinpath(env_dir, "Project.toml"), "w") do io
     println(io, "# Written by SimLaunch: ", project_dir, " and ", isempty(extra) ? "nothing else" : join(extra, ", "), ".")
-    TOML.print(io, Dict{String,Any}("deps" => deps, "sources" => sources, "compat" => compat); sorted = true)
+    TOML.print(io, written; sorted = true)
+end
+if !isempty(preferences)
+    # another package's section, such as MPIPreferences' from an earlier prepare, stays
+    file = joinpath(env_dir, "LocalPreferences.toml")
+    local_prefs = isfile(file) ? TOML.parsefile(file) : Dict{String,Any}()
+    for (name, table) in preferences
+        local_prefs[name] = Dict{String,Any}(k => v for (k, v) in table if k != "uuid")
+    end
+    open(io -> TOML.print(io, local_prefs; sorted = true), file, "w")
 end
 
 Pkg.activate(env_dir)
