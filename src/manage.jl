@@ -144,8 +144,9 @@ function fetch(study::AbstractString; site = nothing, runs = String[], with_chec
         mkpath(dest)
         # copies are for reading: files stay read-only, directories are writable so that a later fetch can add to them
         options = ["-a", "--chmod=Du+w", "--max-size=$max_size", "--exclude=*.tmp.*", "--exclude=.simlaunch-job*",
-                   "--exclude=*.pid", "--exclude=*.next", "--exclude=/pocl/"]
+                   "--exclude=*.pid", "--exclude=*.next"]
         with_checkpoints || push!(options, "--exclude=ck/")
+        push!(options, "--exclude=/pocl/")       # a study's own PoCL cache, as SimLaunch kept it for a while in 2026-12
         sources = isempty(runs) ? [scratch * "/"] : [joinpath(scratch, r) for r in first(found)]
         for src in sources
             success(pipeline(`rsync $options $(rsync_target(s, src)) $(dest * "/")`; stdout = devnull, stderr)) ||
