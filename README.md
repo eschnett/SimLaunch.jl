@@ -74,7 +74,9 @@ someone changed there, or that is another snapshot of the same name.
 Each study has its own compiled caches on a site, one depot per architecture
 of the site's nodes (`<code>/<study>/depot-<architecture>/`), so preparing one
 study does not disturb another, and a job loads only code compiled for its
-kind of node. Each site resolves its own
+kind of node. PoCL's kernel cache, which KernelAbstractions' CPU backend
+fills, is the study's too, on scratch (`<scratch>/<study>/pocl/<architecture>/`),
+where a job can write also where the home is read-only. Each site resolves its own
 package versions. `prepare` keeps a copy of every
 manifest a site wrote in `~/.cache/simlaunch/.sites/` and prints the packages
 whose versions differ from the study's other prepared sites.

@@ -569,6 +569,24 @@ immutable as its sources, and `delete` removes them with the study. The cost
 is disk space in the code root: each study compiles its dependencies again
 (XCTS-harmonic on Trillium: 104 MB, half a minute).
 
+**PoCL's kernel cache.** KernelAbstractions 0.10 (TreeAMR 0.4) runs its CPU
+kernels through PoCL, which compiles each kernel when it is first launched
+and caches it on disk, by default in `~/.cache/pocl`. On Trillium the home is
+read-only in jobs, PoCL cannot make that directory, and then offers no device
+at all: every kernel failed with `type Nothing has no field
+max_compute_units` (TreeWaveOLDG's gate, job 3138203, and
+TreeGeneralizedHarmonic's, 3138194, 2026-12-16), and a probe job with
+`POCL_CACHE_DIR` on scratch found the device (3138204). Every job and every
+`prepare` therefore exports `POCL_CACHE_DIR=<scratch root>/<study>/pocl/<architecture>`,
+on every site, as with the depot: a study's compiled kernels are its own
+(principle 4), and scratch is writable in jobs everywhere. A shared cache
+would let a later study start warm, but PoCL does not key its cache on
+settings such as `POCL_VECTORIZER_FORCE_VECTOR_WIDTH` (seen by TreeGRRMHD's
+port), so a kernel compiled for another study could be loaded under other
+settings. The cost is a cold cache in each new study. `pocl` has no `-`, so
+no run's directory has its name; `fetch` leaves it on the site, and `delete`
+removes it with the study. A run's `vars` can name another directory.
+
 **The precompile lock.** Two of the tool's jobs never precompile into one
 depot at once. The lock is a directory in the study's depot for the
 architecture, `depot-<architecture>/precompile.lock`, made by `prepare` over

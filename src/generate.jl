@@ -21,6 +21,15 @@ a node of another architecture can change what a job loads; packages,
 artifacts and registries are links into the site's depot.
 """
 study_depot(site::Site, study, arch) = joinpath(study_code(site, study), "depot-" * arch)
+"""
+PoCL's kernel cache for the study on a site, for one architecture
+(`POCL_CACHE_DIR`). KernelAbstractions' CPU backend compiles its kernels with
+PoCL, which caches them on disk, by default in `~/.cache/pocl`. A home that
+is read-only in jobs (Trillium) leaves PoCL without a device, and a shared
+cache would hold other studies' kernels: so it is the study's, on scratch,
+which jobs can write. No run's directory has its name, which has no `-`.
+"""
+study_pocl_cache(site::Site, study, arch) = joinpath(study_scratch(site, study), "pocl", arch)
 "Slurm's log of a job: in the report tree on a relay site, so that it comes back with every pull."
 log_file(job::Job, jobid) = joinpath(isrelay(job.site) && !job.site.mirror ? study_report(job.site, job.study) :
                                      study_scratch(job.site, job.study), "logs", "$(job.name)-$jobid.out")
@@ -240,6 +249,7 @@ function generate(job::Job; script = "", successor = true)
           PROJECT=$(shpath(joinpath(code, "src", job.project)))
           TOOLS=$(shpath(joinpath(code, "tools")))
           DEPOT=$(shpath(study_depot(site, job.study, job_arch(job))))      # the study's compiled caches, for this architecture
+          POCL_CACHE=$(shpath(study_pocl_cache(site, job.study, job_arch(job))))      # the study's PoCL kernels, for this architecture
           SCRATCH=$(shpath(scratch))
           REPORT=$(isrelay(site) ? shpath(study_report(site, job.study)) : "")        # a relay site's report tree, which comes back with every pull; empty: none
           JULIA=$(shpath(site.julia_bin))
@@ -308,6 +318,7 @@ function generate(job::Job; script = "", successor = true)
     end
     println(io, "unset JULIA_LOAD_PATH JULIA_PROJECT JULIA_CPU_TARGET   # set below where the caches were compiled for a target")
     println(io, "export JULIA_DEPOT_PATH=\"\$DEPOT:\"         # the study's depot, then Julia's own; not ~/.julia")
+    println(io, "mkdir -p \"\$POCL_CACHE\"; export POCL_CACHE_DIR=\"\$POCL_CACHE\"   # not ~/.cache/pocl, which a job may not write")
     println(io, "export OPENBLAS_NUM_THREADS=$(job.blas_threads)")
     println(io, "export JULIA_PKG_PRECOMPILE_AUTO=0")
     for (k, v) in sort!(collect(site.env))

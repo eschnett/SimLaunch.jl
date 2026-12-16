@@ -23,6 +23,7 @@ CODE=/home/user/studies/toy
 PROJECT=/home/user/studies/toy/src/Toy
 TOOLS=/home/user/studies/toy/tools
 DEPOT=/home/user/studies/toy/depot-h200      # the study's compiled caches, for this architecture
+POCL_CACHE=/scratch/user/studies/toy/pocl/h200      # the study's PoCL kernels, for this architecture
 SCRATCH=/scratch/user/studies/toy
 REPORT=        # a relay site's report tree, which comes back with every pull; empty: none
 JULIA="$HOME"/.juliaup/bin/julia
@@ -562,6 +563,7 @@ if [ "$USE_SLURM" = 0 ]; then echo $$ > "$SCRATCH/logs/$SPEC-$JOBID.pid"; fi
 # submitting shell.
 unset JULIA_LOAD_PATH JULIA_PROJECT JULIA_CPU_TARGET   # set below where the caches were compiled for a target
 export JULIA_DEPOT_PATH="$DEPOT:"         # the study's depot, then Julia's own; not ~/.julia
+mkdir -p "$POCL_CACHE"; export POCL_CACHE_DIR="$POCL_CACHE"   # not ~/.cache/pocl, which a job may not write
 export OPENBLAS_NUM_THREADS=1
 export JULIA_PKG_PRECOMPILE_AUTO=0
 
