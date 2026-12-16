@@ -83,8 +83,8 @@ function prepare_preamble(io::IO, site::Site, study, arch)
               [ -e "\$DEPOT/\$d" ] || ln -s "\$SITE_DEPOT/\$d" "\$DEPOT/\$d"
           done
           export JULIA_DEPOT_PATH="\$DEPOT:"       # then Julia's own depots; not ~/.julia
-          mkdir -p $(shpath(study_pocl_cache(site, study, arch)))
-          export POCL_CACHE_DIR=$(shpath(study_pocl_cache(site, study, arch)))     # the jobs' PoCL kernel cache; not ~/.cache/pocl
+          mkdir -p $(shpath(site_pocl_cache(site, arch)))
+          export POCL_CACHE_DIR=$(shpath(site_pocl_cache(site, arch)))     # the jobs' PoCL kernel cache; not ~/.cache/pocl
 
           unset JULIA_LOAD_PATH JULIA_PROJECT JULIA_CPU_TARGET   # a combination sets its own target
           export JULIA_PKG_PRECOMPILE_AUTO=0

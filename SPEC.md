@@ -101,14 +101,13 @@ the ranks on a node for a run with ranks, and one NUMA domain's cores for
 a run without ranks that has `placement = "numa"`. With `domains_per_rank`
 it is the cores of that many domains, and more threads are refused.
 
-Every job sets `POCL_CACHE_DIR` to the study's own directory on scratch,
-`<scratch>/<study>/pocl/<architecture>/`, where PoCL, the CPU backend of
+Every job sets `POCL_CACHE_DIR` to the site's directory on scratch,
+`<scratch>/.pocl/<architecture>/`, where PoCL, the CPU backend of
 KernelAbstractions 0.10, caches the kernels it compiles; `~/.cache/pocl` is
-read-only in jobs on some sites (Trillium), and PoCL then finds no device. A
-run's `vars` can name another directory, as an absolute path: PoCL's cache
-does not tell kernels apart by settings such as
-`POCL_VECTORIZER_FORCE_VECTOR_WIDTH`, so runs that change those need a
-directory of their own.
+read-only in jobs on some sites (Trillium), and PoCL then finds no device.
+The site's studies share it: PoCL keys a kernel by its code, its own build
+and the CPU. Not by `POCL_VECTORIZER_FORCE_VECTOR_WIDTH`, though: a run that
+sets it names a directory of its own in its `vars`, as an absolute path.
 
 A partition can mix node types. A benchmark names its node with `node`, or
 keeps off the nodes that differ with `sbatch_args = ["--exclude=cn099"]` or

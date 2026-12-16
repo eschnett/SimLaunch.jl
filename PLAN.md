@@ -95,7 +95,9 @@ principle here, on purpose and with its reason.
    per site. Manifests and compiled caches never go from one site to
    another.
 4. **A study compiles for itself:** one depot per architecture of the site,
-   never `~/.julia` or another study's.
+   never `~/.julia` or another study's. The exception is PoCL's kernel
+   cache, which keys a kernel by its content and is shared by a site's
+   studies ([Prepare](#prepare), "PoCL's kernel cache").
 5. **The laptop keeps the record; a site keeps plain files.** Nothing on a
    cluster has to be installed or kept running. Generated scripts are plain
    bash, for bash 3.2 too, and run without SimLaunch. There is no daemon
@@ -577,15 +579,35 @@ at all: every kernel failed with `type Nothing has no field
 max_compute_units` (TreeWaveOLDG's gate, job 3138203, and
 TreeGeneralizedHarmonic's, 3138194, 2026-12-16), and a probe job with
 `POCL_CACHE_DIR` on scratch found the device (3138204). Every job and every
-`prepare` therefore exports `POCL_CACHE_DIR=<scratch root>/<study>/pocl/<architecture>`,
-on every site, as with the depot: a study's compiled kernels are its own
-(principle 4), and scratch is writable in jobs everywhere. A shared cache
-would let a later study start warm, but PoCL does not key its cache on
-settings such as `POCL_VECTORIZER_FORCE_VECTOR_WIDTH` (seen by TreeGRRMHD's
-port), so a kernel compiled for another study could be loaded under other
-settings. The cost is a cold cache in each new study. `pocl` has no `-`, so
-no run's directory has its name; `fetch` leaves it on the site, and `delete`
-removes it with the study. A run's `vars` can name another directory.
+`prepare` therefore exports `POCL_CACHE_DIR=<scratch root>/.pocl/<architecture>`,
+on every site: on scratch, which jobs can write everywhere, and shared by
+the site's studies, the one compiled cache that is shared (principle 4).
+
+For a few days it was each study's own, as the depot is. That made every
+gate, a new study for each commit, compile all its kernels again, and
+TreeGRRMHD's tabulated kernels take 14 minutes cold in PoCL against a gate
+job of 20 (474 s warm). Unlike Julia's caches, PoCL's is not invalidated
+by another study's, since it looks a kernel up by a hash of
+
+- the kernel's SPIR-V, byte for byte, which every change of the Julia code,
+  a package or Julia version, or a flag such as `--check-bounds` changes;
+- PoCL's build: its version, which the jll tags with a hash of its patch
+  series for this purpose (`7.2~julia-<hash>`), the LLVM version and its
+  kernel library's hash (the build time is fixed in the jll);
+- the build options, `POCL_EXTRA_BUILD_FLAGS`, `POCL_WORK_GROUP_METHOD`;
+- the CPU, by LLVM's name for it, which is all code generation is given;
+- per kernel, the local size it was specialized for.
+
+Writes are renamed into place, so parallel jobs are safe. Two inputs are
+not in the key, read in PoCL 7.2 (the jll's source, 2026-12-16): `POCL_VECTORIZER_FORCE_VECTOR_WIDTH`
+(and the rarely used `POCL_KERNELLIB_NAME`, `POCL_BITCODE_FINALIZER`), so a
+run that sets it names a `POCL_CACHE_DIR` of its own in its `vars`; and a
+rebuild of the jll that moves PoCL's source or a build flag without changing
+a patch, which keeps the key and would load what the earlier build compiled.
+`POCL_MAX_WORK_GROUP_SIZE` is safe: it limits the local sizes a launch uses,
+and nothing compiled depends on it. The directory is hidden, so that `list`
+does not take it for a study. `delete` leaves it, and nothing else removes
+it: it is emptied by hand, also after a doubtful PoCL update.
 
 **The precompile lock.** Two of the tool's jobs never precompile into one
 depot at once. The lock is a directory in the study's depot for the

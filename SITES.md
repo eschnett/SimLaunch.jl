@@ -206,7 +206,7 @@ PLAN.md, "Sites without ssh: the relay", has the design.
 | Key | Meaning |
 |-----|---------|
 | `code` | Where the studies' sources go: `<code>/<study>/`. May be read-only in jobs |
-| `scratch` | Where the studies' output goes: `<scratch>/<study>/`. Jobs write here, also PoCL's kernel cache (`pocl/`), since the home may be read-only in jobs |
+| `scratch` | Where the studies' output goes: `<scratch>/<study>/`. Jobs write here, also PoCL's kernel cache (`<scratch>/.pocl/`, shared by the studies), since the home may be read-only in jobs |
 
 Both are required, and absolute on a remote site. A local site's may start
 with `~`. On a relay site both are where the site's Globus collection can
