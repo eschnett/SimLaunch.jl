@@ -76,6 +76,7 @@ scripts in TreeAMR's `bench/`. [`SPEC.md`](SPEC.md) is the reference for every k
 | `-t N`, `OPENBLAS_NUM_THREADS` | `threads`, `blas_threads` |
 | A loop over thread counts | `threads = [1, 8, 64]` in one run |
 | A loop over anything else (sizes, shapes, versions) | one `[[run]]` per iteration, written out; for more than a few, a spec in Julia that builds the list |
+| `POCL_CACHE_DIR` or `XDG_CACHE_HOME` on scratch, for a site whose home is read-only in jobs | nothing: every job sets `POCL_CACHE_DIR` to the study's own directory on scratch |
 | `VAR=value julia …`, `export VAR` | `vars`, for the job or for one run |
 | `mpiexec --mca io romio321`, `-x VAR` | `vars = { OMPI_MCA_io = "romio321" }`: a run's `vars` reach every rank. `launcher_args` for an option that has no variable |
 | `--check-bounds=yes` and other Julia options | `julia_args` |

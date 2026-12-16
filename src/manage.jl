@@ -144,7 +144,7 @@ function fetch(study::AbstractString; site = nothing, runs = String[], with_chec
         mkpath(dest)
         # copies are for reading: files stay read-only, directories are writable so that a later fetch can add to them
         options = ["-a", "--chmod=Du+w", "--max-size=$max_size", "--exclude=*.tmp.*", "--exclude=.simlaunch-job*",
-                   "--exclude=*.pid", "--exclude=*.next"]
+                   "--exclude=*.pid", "--exclude=*.next", "--exclude=/pocl/"]
         with_checkpoints || push!(options, "--exclude=ck/")
         sources = isempty(runs) ? [scratch * "/"] : [joinpath(scratch, r) for r in first(found)]
         for src in sources

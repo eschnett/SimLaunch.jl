@@ -84,7 +84,7 @@ In `[site.<name>]`, or at the top level as a default.
 | `blas_threads` | `1` | `OPENBLAS_NUM_THREADS` |
 | `julia` | the site's Julia | A Julia version or juliaup channel, such as `"1.13"`, `"1.14"` or `"beta"`: see [Julia versions](#julia-versions) |
 | `julia_args` | `[]` | Julia options, such as `["--check-bounds=yes"]`. Each set is precompiled by `prepare` |
-| `vars` | `{}` | Environment variables for the runs |
+| `vars` | `{}` | Environment variables for the runs. A job already sets `POCL_CACHE_DIR` (see below) |
 | `node_type` | the site's first CPU kind, or its first GPU kind for a GPU job | The kind of node the job runs on, by its name in the site's profile (`[[slurm.nodes]]` in [`SITES.md`](SITES.md)), such as `"intel"` or `"largemem"`. Its cores, NUMA domains, queues and compiled caches are that kind's. Being a site's name, it belongs in `[site.<name>]` |
 | `queue` | chosen by rule | A partition of the job's kind of node. Without it, the first of that kind's queues that fits |
 | `node` | none | The node or nodes the job runs on, as Slurm writes a node list: `"cn099"`, `"cn[095-096]"` |
@@ -100,6 +100,15 @@ cores divided by the number of runs for parallel ones, the cores divided by
 the ranks on a node for a run with ranks, and one NUMA domain's cores for
 a run without ranks that has `placement = "numa"`. With `domains_per_rank`
 it is the cores of that many domains, and more threads are refused.
+
+Every job sets `POCL_CACHE_DIR` to the study's own directory on scratch,
+`<scratch>/<study>/pocl/<architecture>/`, where PoCL, the CPU backend of
+KernelAbstractions 0.10, caches the kernels it compiles; `~/.cache/pocl` is
+read-only in jobs on some sites (Trillium), and PoCL then finds no device. A
+run's `vars` can name another directory, as an absolute path: PoCL's cache
+does not tell kernels apart by settings such as
+`POCL_VECTORIZER_FORCE_VECTOR_WIDTH`, so runs that change those need a
+directory of their own.
 
 A partition can mix node types. A benchmark names its node with `node`, or
 keeps off the nodes that differ with `sbatch_args = ["--exclude=cn099"]` or
