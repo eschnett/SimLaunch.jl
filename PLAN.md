@@ -1979,7 +1979,9 @@ Milestones 1 to 3 of the plan's four are implemented.
     under the system's Open MPI, each rank on its NUMA domain. On
     2026-12-16, TreeWaveOLDG's gate on TreeAMR 0.4 (PoCL), its three runs
     passing in job 3140496 with PoCL's cache in the study's scratch (36 MB
-    after the gate), where it had failed without (3138203).
+    after the gate), where it had failed without (3138203), and again in
+    job 3140924 with the cache shared by the site's studies, in
+    `<scratch>/.pocl/default` (35 MB after it).
   - `fir`: S1's sweep from the same spec, with the same results, and the
     octant row below on one H100, after a precompile job on a GPU node. On
     2026-12-13 the MPI probe of "CUDA.jl's memory pool and UCX" on four
