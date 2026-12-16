@@ -517,7 +517,13 @@ flags.
    changes, since CI must not install a device package. The default kind is
    the project itself, as the snapshot holds it. A run at another Julia
    version, such as TreeGRRMHD's floor run at 1.13, gets its own copy of its
-   environment, since a manifest is written per version.
+   environment, since a manifest is written per version. A site's
+   `[julia.preferences]` go into every environment the tool writes, in its
+   `LocalPreferences.toml` (the package under `[extras]` where the
+   environment does not name it), before any package is added: Pkg reads
+   them when it picks a package's artifacts, so they cannot wait until the
+   package is installed. Frontier's makes AMDGPU.jl use the site's ROCm
+   ("ROCm from the site", under the relay below).
 3. **Downloads that happen at first use**, fetched now on sites without
    compute-node internet: CUDA's runtime artifacts
    (`using CUDA; CUDA.versioninfo()` on `trig-login01`), and the test
@@ -1506,6 +1512,23 @@ directories as placeholders, from the OLCF Frontier user guide:
   environment kind `amdgpu` (AMDGPU.jl), and at first no MPI recipe
   (the recipe `cray` came on 2026-12-11, below);
 - the GPU line of a job's log asks `rocm-smi` where `nvidia-smi` is absent.
+
+**ROCm from the site (2026-12-16).** AMDGPU.jl 2.13.1, which TreeAMR 0.4's
+KernelAbstractions 0.10 brought, depends on `ROCm_Runtime`, which downloads
+AMD's TheRock ROCm as an artifact unless its `local` preference is set, and
+Pkg's artifact hook reads that preference when the package is added. Study
+`treeamr-frontier-ka010`'s prepare started downloading the 10.2 bundle for
+`gfx90a` into the home depot (`artifacts` is linked there) and stopped at
+its quota. The bundle is wrong on Frontier anyway: Cray MPICH's GTL links
+the system HIP, and AMDGPU's FAQ says two ROCm releases in one process fail
+to start or miscompile. A site profile now names preferences that every
+environment gets before its packages, `[julia.preferences.<package>]` with
+the package's `uuid` (Julia reads a preference only for a package the
+environment names, so it goes under `[extras]`); Frontier's sets
+`ROCm_Runtime`'s `local = true`, and the job reads the same
+`LocalPreferences.toml`, so it loads the module's ROCm too. Checked here
+against the hook of AMDGPU 2.13.1: asked for `gfx90a`, it selects no
+artifact with the preference and the 10.2 bundle without it.
 
 **Filling a Frontier node (2026-12-11; written and tested with the fake
 Slurm, not yet run on Frontier).** Frontier charges a job

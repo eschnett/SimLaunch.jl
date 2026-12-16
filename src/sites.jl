@@ -97,6 +97,7 @@ struct Site
     precompile_time::Int              # seconds, for a precompile job on a compute node
     compute_internet::Bool
     registry_update::Bool
+    preferences::Dict{String,Dict{String,Any}} # package => its uuid and preferences, in every environment `prepare` writes
     env::Dict{String,String}          # exported in every job
     relay::Union{Relay,Nothing}       # a site reached through a relay, not ssh
     mirror::Bool                      # true: a relay site's report tree on this machine, read as a local site
@@ -339,7 +340,29 @@ function load_site(name::AbstractString)
                 parse_time(get(julia, "precompile_time", "0:30:00")),
                 get(julia, "compute_internet", true),
                 get(julia, "registry_update", true),
+                julia_preferences(get(julia, "preferences", Dict{String,Any}()), file),
                 env, relay, false)
+end
+
+"""
+The table `[julia.preferences]`: for each package, its `uuid` and the
+preferences that every environment `prepare` writes gets before a package is
+added, such as `ROCm_Runtime`'s `local = true`, which makes AMDGPU.jl use the
+site's ROCm instead of downloading one.
+"""
+function julia_preferences(table, file)
+    where = "$file, [julia.preferences]"
+    table isa AbstractDict || fail("$where: a table for each package, such as [julia.preferences.ROCm_Runtime]")
+    prefs = Dict{String,Dict{String,Any}}()
+    for (name, t) in table
+        t isa AbstractDict || fail("$where: $name is a table of its `uuid` and its preferences")
+        uuid = get(t, "uuid", nothing)
+        uuid isa AbstractString && tryparse(Base.UUID, uuid) !== nothing ||
+            fail("$where.$name: give the package's `uuid`; Julia reads a preference only for a package the environment names")
+        length(t) > 1 || fail("$where.$name: no preferences beside its `uuid`")
+        prefs[name] = Dict{String,Any}(t)
+    end
+    return prefs
 end
 
 const CONNECT_KEYS = ["host", "via", "check", "hint", "relay", "remote"]

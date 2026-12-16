@@ -614,6 +614,14 @@ end
                 prep = SimLaunch.prepare_script(frontier, "toy", combos(j))
                 @test occursin("--startup-file=no --compiled-modules=no --project=\"\$CODE\"/envs/default-test+amdgpu+mpi-cray \"\$CODE\"/tools/set_mpi.jl system 'mpiexec = \"srun\"\nvendor = \"cray\"\n'", prep)
                 @test occursin("Get_library_version", prep)
+                # the site's preferences reach every environment before its packages: AMDGPU.jl takes the module's ROCm
+                @test frontier.preferences["ROCm_Runtime"] == Dict("uuid" => "3129f4d2-de71-4ff3-9833-76037e3ea355", "local" => true)
+                @test occursin("--test AMDGPU MPI MPIPreferences --preferences '[ROCm_Runtime]\nlocal = true\nuuid = \"3129f4d2-de71-4ff3-9833-76037e3ea355\"\n'", prep)
+                write(joinpath(root, "nosites", "frontier-prefs.toml"), "base = \"frontier\"\n[julia.preferences.ROCm_Runtime]\nuuid = \"\"\n")
+                @test_throws "give the package's `uuid`" load_site("frontier-prefs")
+                write(joinpath(root, "nosites", "frontier-prefs.toml"), "base = \"frontier\"\n[julia.preferences.Foo]\nuuid = \"3129f4d2-de71-4ff3-9833-76037e3ea355\"\n")
+                @test_throws "Foo: no preferences beside its `uuid`" load_site("frontier-prefs")
+                rm(joinpath(root, "nosites", "frontier-prefs.toml"))
                 @test_throws "8 ranks cannot share the 4 GPUs of the job evenly" onfrontier(replace(ranked, "gpus = 8" => "gpus = 4"))
                 @test_throws "3 ranks cannot share the 8 GPUs of the job evenly" onfrontier(replace(ranked, "ranks = 2" => "ranks = 3"))
                 @test_throws "runs with `ranks` run one after another" onfrontier(replace(ranked, "threads = 7\n" => "threads = 7\nmode = \"parallel\"\n"))
@@ -1400,13 +1408,22 @@ end
                   Dates = "1.6 - 1"
                   Test = "1"
                   """)
-            make_env(env) = withenv("JULIA_DEPOT_PATH" => joinpath(root, "depot") * ":", "JULIA_PKG_OFFLINE" => "true",
+            make_env(env, args...) = withenv("JULIA_DEPOT_PATH" => joinpath(root, "depot") * ":", "JULIA_PKG_OFFLINE" => "true",
                                      "JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do   # as a site runs it
                 err = IOBuffer()
-                ok = success(pipeline(`$(Base.julia_cmd()) --startup-file=no $(joinpath(pkgdir(SimLaunch), "templates", "make_env.jl")) $pkg $(joinpath(d, env)) --test`;
+                ok = success(pipeline(`$(Base.julia_cmd()) --startup-file=no $(joinpath(pkgdir(SimLaunch), "templates", "make_env.jl")) $pkg $(joinpath(d, env)) --test $args`;
                                       stdout = devnull, stderr = err))
                 (; ok, err = String(take!(err)))
             end
+            # a site's preferences: written before any package is added, a package the environment does not
+            # name under [extras], and another package's section, such as MPIPreferences', kept
+            mkpath(joinpath(d, "env"))
+            write(joinpath(d, "env", "LocalPreferences.toml"), "[MPIPreferences]\nbinary = \"system\"\n")
+            @test make_env("env", "--preferences", "[Elsewhere]\nuuid = \"44444444-4444-4444-8444-444444444444\"\nlocal = true\n" *
+                                                   "[Dates]\nuuid = \"ade2ca70-3891-5945-98fb-dc099432e06a\"\nx = 1\n").ok
+            @test TOML.parsefile(joinpath(d, "env", "Project.toml"))["extras"] == Dict("Elsewhere" => "44444444-4444-4444-8444-444444444444")
+            @test TOML.parsefile(joinpath(d, "env", "LocalPreferences.toml")) ==
+                  Dict("MPIPreferences" => Dict("binary" => "system"), "Elsewhere" => Dict("local" => true), "Dates" => Dict("x" => 1))
             @test make_env("env").ok
             # where both name a package, the test project's bound is written, and the package brings its own
             @test TOML.parsefile(joinpath(d, "env", "Project.toml"))["compat"] ==
