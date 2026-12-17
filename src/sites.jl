@@ -40,6 +40,8 @@ struct GPUs
     max::Union{Int,Nothing}           # per job
     launch::Vector{String}            # the srun step a run starts under, per task: %d GPUs, %c cores; %t tasks, %n nodes.
                                       # empty: none. Without %t, no ranks
+    wrap::Vector{String}              # words between the step's options and its command, per task: %d GPUs, %c cores.
+                                      # empty: none
 end
 
 """
@@ -148,7 +150,7 @@ end
 
 const SLURM_KEYS = ["account", "export_env", "nodes"]
 const NODE_KEYS = ["name", "cores", "numa", "mem", "whole", "header", "gpus", "arch", "queues", "max_time"]
-const GPU_KEYS = ["request", "cores", "request_cores", "mem", "max", "launch"]
+const GPU_KEYS = ["request", "cores", "request_cores", "mem", "max", "launch", "wrap"]
 
 """
 The kinds of node of a Slurm site, `[[slurm.nodes]]`, in the order of
@@ -203,8 +205,11 @@ function read_node_types(slurm, archs, file; named::Bool)
                      "\"srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=%d\", with %d for a task's GPUs")
             isempty(g["request"]) && isempty(launch) &&
                 fail("$where: `gpus.request = \"\"` asks for no GPUs, so a run needs `gpus.launch` to get its own")
+            wrap = get(g, "wrap", "")
+            wrap isa AbstractString || fail("$where: `gpus.wrap` is a command, as a string")
+            isempty(wrap) || !isempty(launch) || fail("$where: `gpus.wrap` wraps a run's command in its step, so it needs `gpus.launch`")
             gpus = GPUs(g["request"], g["cores"], get(g, "request_cores", true), get(g, "mem", nothing), get(g, "max", nothing),
-                        isempty(launch) ? String[] : Base.shell_split(launch))
+                        isempty(launch) ? String[] : Base.shell_split(launch), isempty(wrap) ? String[] : Base.shell_split(wrap))
             cores = 0
         end
         queues = read_queues(get(t, "queues", []), "$where, ")

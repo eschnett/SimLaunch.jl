@@ -32,9 +32,9 @@ run where.
 ## Summary
 
 SimLaunch is one small command-line tool, `simlaunch`, that takes a Julia
-project from the laptop to any of eight sites and back: `local`, `symmetry`,
-`nibi`, `fir`, `rorqual`, `trillium` (CPU), `trillium-gpu` and, through a relay,
-`frontier`. It copies an immutable snapshot
+project from the laptop to any of nine sites and back: `local`, `symmetry`,
+`nibi`, `fir`, `rorqual`, `trillium` (CPU), `trillium-gpu`, `lumi` and, through a
+relay, `frontier`. It copies an immutable snapshot
 of every modified package, instantiates and precompiles in the right place,
 generates the batch script from a short job spec and a site profile, submits
 it with SimWatch, and fetches the results.
@@ -837,6 +837,8 @@ MPICH_jll, or the name of another binary MPIPreferences knows.
 | Fir | `mpiabi` | Open MPI 4.1.5 of StdEnv/2023 | `srun --mpi=pmix` | `jll` |
 | Rorqual | `mpiabi` | Open MPI 4.1.5 of StdEnv/2023 | `srun --mpi=pmix` | `jll` |
 | Rorqual, Nibi, Fir: GPU jobs | `mpiabi`, in the h100 kind's `launch` | the same, with `cuda/12.9` | `srun --gpus-per-task --gpu-bind=none --mpi=pmix` | |
+| LUMI | `cray` | Cray MPICH 8.1.32 of PrgEnv-cray, host buffers | `srun` | `cray-gpu` (the same with the GTL and `MPICH_GPU_SUPPORT_ENABLED=1`, for device buffers) |
+| LUMI GPU jobs | `cray-gpu`, named by the spec, in the mi250x kind's `launch` and `wrap` | the same | `srun --gpus-per-task --gpu-bind=none`, each task narrowed by `ROCR_VISIBLE_DEVICES` | |
 
 On the Alliance sites the recipe names a copy of Julia patched with
 `setrpaths.sh`, since juliaup's cannot load libraries of the site's software
@@ -2078,6 +2080,28 @@ Milestones 1 to 3 of the plan's four are implemented.
     its GPU tests ran side by side on two GCDs (job 6161598); `list`,
     `usage --measure` and `delete` ran through the relay ("Filling a
     Frontier node").
+  - `lumi`, 2026-12-16 and -17: TreeAMR's gate tier prepared on the login node
+    (uan04, EPYC 7742, `znver2`) for every node, with the packages in a depot
+    under `/project` (the home has 20 GB and 100K files) and AMDGPU on the
+    system's ROCm 6.3.4; MPIPreferences found Cray MPICH 8.1.32 with MPICH's
+    ABI. Its GPU tests on two MI250X GCDs of `dev-g` (job 24583018) passed but
+    ran one after the other: each step had taken both GCDs, from
+    `SLURM_GPUS_PER_NODE`, which srun reads, and all 120G, since a step without
+    `--mem` gets the job's. The MPI+GPU acceptance run on one node (job
+    24583478) passed staged at 2, 4 and 8 ranks, and every direct run failed in
+    the GTL, `hsa_amd_ipc_memory_attach`: with Frontier's
+    `--gpu-bind=closest` a rank could not reach the other GCDs. A GPU kind's
+    new `wrap` runs every task's command under a wrapper after the step's
+    srun options; LUMI's step has `--gpu-bind=none`, drops the two variables,
+    asks for `--mem-per-gpu`, and its `wrap` narrows each task to its share
+    of the step's GCDs with `ROCR_VISIBLE_DEVICES`, in the order of their L3
+    regions, as LUMI's `select_gpu` does. A probe (job 24584970) showed each
+    task on its own GCD next to its cores, all GCDs in each task's reach, and
+    two one-GCD steps side by side. Then the GPU tests ran side by side
+    (job 24585184, 1056 and 1052 tests passed, 397 and 417 s) and the MPI+GPU
+    run passed staged and direct at 2, 4 and 8 ranks in both types (job
+    24585602, 20 min). CPU jobs cannot be submitted on the project, whose
+    CPU hours are spent (`MaxSubmit = 0`), so the gate has not run there.
   - `local`: the one run of S1's sweep that fits into the laptop's memory.
 - Tested on the laptop only, with stand-ins for `sbatch`, `squeue` and
   `scancel`: a precompile lock that is held or stale, a pre-empted job that

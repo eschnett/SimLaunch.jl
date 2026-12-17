@@ -42,6 +42,7 @@ package: an update replaces them.
 | `nibi` | Nibi (Alliance / SHARCNET) |
 | `fir` | Fir (Alliance / SFU) |
 | `rorqual` | Rorqual (Alliance / Calcul Québec) |
+| `lumi` | LUMI (EuroHPC / CSC), its CPU nodes (LUMI-C) and its GPU nodes (LUMI-G) |
 | `frontier` | Frontier (OLCF), through a relay, not ssh: see [`[connect]`](#connect) |
 
 A cluster's profile describes the cluster, not you. What only you know is
@@ -102,6 +103,17 @@ Every recipe that can carry device buffers sets
 sends each message between GPUs through the host, at a fifth to an eighth
 of NVLink's speed; without it, GPU to GPU. A recipe of your own for GPU jobs
 needs it too.
+
+LUMI's MPI is Cray MPICH, which needs nothing built: the default recipe,
+`cray`, passes host buffers, and `cray-gpu` adds the GTL and
+`MPICH_GPU_SUPPORT_ENABLED=1` for device buffers. A GPU job whose runs hand
+device buffers to MPI names `mpi = "cray-gpu"`. Its ranks need to reach each
+other's GCDs: a run's step sees all its GCDs, and the GPU kind's `wrap`
+narrows each task to its own through `ROCR_VISIBLE_DEVICES`. LUMI's login nodes are Zen 2
+and its compute nodes Zen 3, so the profile compiles Zen 2 code on the login
+node for all of them, and `prepare` needs no job there. Its home is small (20
+GB, 100K files), so the profile leaves `[julia] depot` to you, a directory
+outside it, such as one in your project's `/project`.
 
 ## A profile on top of another
 
@@ -279,6 +291,7 @@ queues = [{ partition = "h200q", max_time = "24:00:00" }]
 | `request_cores` | `true` | `false`: the site hands out the cores with the GPU; none are asked for |
 | `mem` | none | Memory per GPU, such as `"64G"`; without it none is asked for |
 | `max` | none | The most GPUs of a job. Where a job gets whole nodes (`request = ""`) and runs their GPUs with `launch`, a node's GPUs: a job of more is that many whole nodes |
+| `wrap` | none | A command that every task of a run's step runs its own under, after all the step's `srun` options, such as a wrapper that narrows a task to its own GPUs: `%d` its GPUs, `%c` their cores. Needs `launch`. LUMI's sets `ROCR_VISIBLE_DEVICES` from `SLURM_LOCALID` |
 | `launch` | none | The `srun` step a run of a GPU job starts under, per task: `%d` its GPUs, `%c` their cores, `%t` the step's tasks and `%n` its nodes. Frontier's: `"srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=%d --gpu-bind=closest"`. A run without ranks is one task, with all the job's GPUs or, side by side with others, its share; a run with ranks is a task per rank, each with its share, and its recipe's launcher arguments follow. Without `%t`, a run with MPI ranks is refused |
 
 A queue belongs to one kind of node, and `--queue` names a queue of the
