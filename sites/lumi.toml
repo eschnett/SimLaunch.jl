@@ -1,0 +1,127 @@
+# LUMI (EuroHPC / CSC, Kajaani, Finland): an HPE Cray EX like Frontier, reached
+# with ssh and a key registered through MyAccessID, without a second factor.
+# From LUMI's documentation (docs.lumi-supercomputer.eu: partitions, LUMI-G
+# jobs, billing, storage) and the login node (sinfo, scontrol, lscpu, module)
+# on 2026-12-16.
+name = "lumi"
+
+[connect]
+host = "lumi"
+check = "ssh -o BatchMode=yes -o ConnectTimeout=20 lumi true"   # a key, no MFA: a new connection is fine
+hint = "ssh lumi must log in without a prompt: is your key in ssh-agent?"
+
+# The entries in <...> are yours to give, in a profile of your own that starts
+# with `base = "lumi"`: see SITES.md.
+[paths]
+# A project's directory: 50 GB and 100K files, shared by its members. The home
+# (/users/USER) has 20 GB and 100K files of its own.
+code = "<a directory for the studies' sources, such as /project/project_NNNNNNNNN/USER/simlaunch/studies>"
+# 50 TB and 2M files a project, no backups.
+scratch = "<a directory for the runs' output, such as /scratch/project_NNNNNNNNN/USER/simlaunch/studies>"
+
+[slurm]
+account = "<your LUMI project, such as project_465000000>"
+
+# Kinds of node, in the order of preference.
+[[slurm.nodes]]                        # LUMI-C
+name = "cpu"
+cores = 128                            # 2× AMD EPYC 7763 (Milan), SMT: Slurm counts 256 CPUs
+numa = 8                               # NPS4: 4 a socket (the documentation; not checked in a job yet)
+mem = "229376M"                        # most nodes; 128 have 512 GB and 32 have 1 TB, in `small`
+whole = true
+header = ["--exclusive", "--mem=0"]
+arch = "epyc"
+queues = [                             # in the order of preference
+  # shares nodes, so --exclusive above; 2 jobs a user
+  { partition = "debug", max_time = "0:30:00", max_nodes = 4 },
+  { partition = "standard", max_time = "2-00:00:00", max_nodes = 512 },
+]
+
+[[slurm.nodes]]                        # LUMI-G
+name = "mi250x"
+# One 64-core AMD EPYC 7A53 (Trento), of which low-noise mode leaves 56 (the first
+# core of each L3 region is the system's; Slurm: 112 CPUs, CoreSpecCount 8), 480 GB
+# for jobs, and 4 MI250X, which are 8 GCDs of 64 GB that Slurm and ROCm count as
+# GPUs: 7 cores and at most 60 GB a GCD, as the billing page asks in small-g.
+# Slurm counts --cpus-per-task in cores here: 14 gave 28 CPUs (job 24583018).
+#
+# A run takes its GCDs from an srun step, `launch`: one task, or a task per rank.
+# - The job asks for its GCDs and memory, and srun hands a step the job's:
+#   SLURM_GPUS_PER_NODE, which srun reads as --gpus-per-node, and all its memory
+#   without --mem. Two runs side by side then ran one after the other, each step with
+#   both GCDs and all 120G (job 24583018, 2026-12-17). So a step drops both and asks
+#   for its GCDs' memory.
+# - With --gpu-bind=closest, as on Frontier, a task can reach only its own GCDs, and
+#   Cray MPICH's GTL could not map another rank's device buffer:
+#   hsa_amd_ipc_memory_attach failed in every direct run of TreeAMR's MPI+GPU test,
+#   while staged runs passed (job 24583478). So --gpu-bind=none, and each task is
+#   narrowed to its share of the step's GCDs by ROCR_VISIBLE_DEVICES, as LUMI's
+#   select_gpu wrapper does, which hides the others from ROCm but not from the
+#   process: `wrap`, which every task runs its command under. It takes the step's
+#   GCDs in the order of their L3 regions (GCD 4 is next to cores 1-7, 5 to 9-15,
+#   then 2, 3, 6, 7, 0, 1: LUMI's map_cpu 49,57,17,25,1,9,33,41), so that task k, on
+#   the k-th block of cores, gets the GCDs next to them.
+gpus = { request = "--gpus-per-node=%d", cores = 7, mem = "60G", max = 8, launch = "env -u SLURM_GPUS_PER_NODE -u SLURM_MEM_PER_NODE srun --nodes=%n --ntasks=%t --cpus-per-task=%c --gpus-per-task=%d --mem-per-gpu=60G --gpu-bind=none", wrap = '''bash -c 'v=,${ROCR_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7},; o=(); for g in 4 5 2 3 6 7 0 1; do [[ $v == *,$g,* ]] && o+=($g); done; export ROCR_VISIBLE_DEVICES=$(IFS=,; echo "${o[*]:$((SLURM_LOCALID * %d)):%d}"); exec "$@"' select_gpu''' }
+arch = "epyc"
+queues = [                             # in the order of preference
+  # shares nodes, billed by the GCD (half a GPU-hour each); 4 nodes at most
+  { partition = "small-g", max_time = "3-00:00:00", max_nodes = 4 },
+  # whole nodes, billed as 4 GPU-hours a node-hour
+  { partition = "standard-g", max_time = "2-00:00:00", max_nodes = 1024, header = ["--exclusive"] },
+  # for tests: one job a user at a time, at most 16 node-hours; only when named
+  { partition = "dev-g", max_time = "3:00:00", max_nodes = 32, one_at_a_time = true, chain = false },
+]
+
+# Architectures: name = JULIA_CPU_TARGET. The login nodes are Zen 2 (uan04: 2×
+# EPYC 7742, Sys.CPU_NAME znver2), the compute nodes Zen 3 (EPYC 7763 and 7A53).
+# Zen 2 code runs on both, with the same vector units, so the login node compiles
+# for every node and no precompile job is needed.
+[arch]
+epyc = "znver2"
+
+[julia]
+bin = "~/.juliaup/bin/julia"
+# Packages, artifacts and registries, which every study links to: not in the home,
+# whose 20 GB and 100K files a few environments with AMDGPU fill. Yours to give.
+depot = "<a Julia depot outside the home, such as /project/project_NNNNNNNNN/USER/.julia>"
+modules = ["rocm/6.3.4"]               # the system's ROCm (/opt/rocm-6.3.4); AMDGPU.jl uses it, by [julia.preferences] below
+login_arch = "epyc"
+precompile_tasks = 8                   # login nodes are shared
+compute_internet = false               # not said in the documentation: prepare fetches everything, and jobs run offline
+
+# AMDGPU.jl downloads AMD's ROCm as the artifact of its ROCm_Runtime unless that
+# package's `local` preference is set before the package is added; then it uses
+# the site's, from the module above. It has to be the site's: Cray MPICH's GTL
+# links the system HIP (as on Frontier).
+[julia.preferences.ROCm_Runtime]
+uuid = "3129f4d2-de71-4ff3-9833-76037e3ea355"
+local = true
+
+[mpi]
+default = "cray"                       # for a run that names no recipe: host buffers, CPU and GPU nodes
+
+# Cray MPICH 8.1.32 of the default programming environment (PrgEnv-cray, loaded
+# at login and in jobs), as on Frontier: MPIPreferences reads the library and its
+# ABI from `cc --cray-print-opts=all` on the login node.
+[mpi.cray]
+binary = "system"
+launcher = "srun"
+[mpi.cray.preferences]
+vendor = "cray"
+mpiexec = "srun"
+
+# The same with device buffers, for GPU jobs that hand them to MPI: with the
+# accelerator module the PE's options name the GTL, libmpi_gtl_hsa, which reads
+# device memory, and MPIPreferences preloads it. Frontier's one recipe; here a
+# second one, since a CPU node has no GPU for the GTL.
+[mpi.cray-gpu]
+binary = "system"
+modules = ["craype-accel-amd-gfx90a"]  # after rocm
+launcher = "srun"
+env = { MPICH_GPU_SUPPORT_ENABLED = "1" }   # device buffers; also the switch of MPIPreferences' preload of the GTL
+[mpi.cray-gpu.preferences]
+vendor = "cray"
+mpiexec = "srun"
+
+[env]
+JULIA_PKG_OFFLINE = "true"

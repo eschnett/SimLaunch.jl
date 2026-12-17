@@ -558,7 +558,10 @@ end
             @test_throws "no profile for site" load_site("mine")
             # the package's profile of a public cluster leaves the account and the directories to the user
             withenv("SIMLAUNCH_SITES" => mkpath(joinpath(root, "nosites"))) do
-                @test SimLaunch.known_sites() == ["fir", "frontier", "local", "nibi", "rorqual", "trillium", "trillium-gpu"]
+                @test SimLaunch.known_sites() == ["fir", "frontier", "local", "lumi", "nibi", "rorqual", "trillium", "trillium-gpu"]
+                why = try load_site("lumi"); "" catch err; err.msg end
+                @test occursin("`paths.code`", why) && occursin("`paths.scratch`", why) && occursin("`slurm.account`", why) &&
+                      occursin("`julia.depot`", why)
                 why = try load_site("frontier"); "" catch err; err.msg end
                 @test occursin("`connect.relay`", why) && occursin("`connect.remote`", why) && occursin("`slurm.account`", why)
                 write(joinpath(root, "nosites", "frontier.toml"), """
@@ -607,6 +610,20 @@ end
                 @test occursin("srun --nodes=1 --ntasks=8 --cpus-per-task=7 --gpus-per-task=1 --gpu-bind=closest --kill-on-bad-exit=1 ", script)
                 @test occursin("srun --nodes=1 --ntasks=2 --cpus-per-task=28 --gpus-per-task=4 --gpu-bind=closest --kill-on-bad-exit=1 ", script)
                 @test occursin("module load craype-accel-amd-gfx90a", script) && occursin("MPICH_GPU_SUPPORT_ENABLED=1", script)
+                # a kind's `wrap` comes after all of srun's options, the recipe's and --kill-on-bad-exit too
+                write(joinpath(root, "nosites", "frontier-wrap.toml"),
+                      "base = \"frontier\"\n[[slurm.nodes]]\nname = \"mi250x\"\narch = \"zen3\"\nqueues = [{ partition = \"batch\" }]\n" *
+                      "gpus = { request = \"\", cores = 7, max = 8, launch = \"srun --ntasks=%t --gpus-per-task=%d\", " *
+                      "wrap = \"pick %d %c\" }\n")
+                wrapped = generate(onfrontier(ranked; site = load_site("frontier-wrap")))
+                @test occursin("srun --ntasks=8 --gpus-per-task=1 --kill-on-bad-exit=1 pick 1 7 \"\$JULIA\" ", wrapped)
+                @test occursin("srun --ntasks=2 --gpus-per-task=4 --kill-on-bad-exit=1 pick 4 28 \"\$JULIA\" ", wrapped)
+                @test occursin("srun --ntasks=1 --gpus-per-task=4 pick 4 28 \"\$JULIA\" ", generate(onfrontier(pair(8); site = load_site("frontier-wrap"))))
+                write(joinpath(root, "nosites", "frontier-wrap.toml"),
+                      "base = \"frontier\"\n[[slurm.nodes]]\nname = \"mi250x\"\narch = \"zen3\"\nqueues = [{ partition = \"batch\" }]\n" *
+                      "gpus = { request = \"--gpus=%d\", cores = 7, max = 8, wrap = \"pick\" }\n")
+                @test_throws "`gpus.wrap` wraps a run's command in its step, so it needs `gpus.launch`" load_site("frontier-wrap")
+                rm(joinpath(root, "nosites", "frontier-wrap.toml"))
                 reference = joinpath(@__DIR__, "reference", "frontier-mpi.sh")
                 get(ENV, "SIMLAUNCH_UPDATE_REFERENCE", "") == "1" && write(reference, script)
                 @test script == read(reference, String)

@@ -119,6 +119,13 @@ launch_words(job::Job; tasks, nodes = 1, gpus) =
     q.(replace.(job.type.gpus.launch, "%d" => string(gpus), "%c" => string(gpus * job.type.gpus.cores),
                 "%t" => string(tasks), "%n" => string(nodes)))
 
+"""
+The words of a GPU kind's `wrap`, which every task of a run's step runs its
+command under, after the step's srun options: each task with `gpus` GPUs.
+"""
+wrap_words(job::Job; gpus) =
+    q.(replace.(job.type.gpus.wrap, "%d" => string(gpus), "%c" => string(gpus * job.type.gpus.cores)))
+
 "The command of one run, as bash text: its launcher, its placement and its Julia command."
 function run_command(job::Job, r::Run)
     site = job.site
@@ -141,6 +148,7 @@ function run_command(job::Job, r::Run)
             append!(words, launch_words(job; tasks = r.ranks, nodes = r.nodes, gpus = step_gpus(job, r)))
             append!(words, q.(rec.launcher_args), q.(r.launcher_args))
             push!(words, "--kill-on-bad-exit=1")
+            append!(words, wrap_words(job; gpus = step_gpus(job, r)))   # after all of srun's options
         elseif rec.launcher == "srun"
             push!(words, "srun")
             append!(words, q.(rec.launcher_args), q.(r.launcher_args))
@@ -169,6 +177,7 @@ function run_command(job::Job, r::Run)
     elseif !isempty(launch)
         # runs side by side: each its share of the GPUs, on GPUs of its own
         append!(words, launch_words(job; tasks = 1, gpus = step_gpus(job, r)))
+        append!(words, wrap_words(job; gpus = step_gpus(job, r)))
     elseif job.pin
         push!(words, "srun")
         (job.nodes > 1 || job.tasks > 1) && push!(words, "--nodes=1", "--ntasks=1", "--cpus-per-task=$(job.cores)")

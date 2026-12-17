@@ -93,7 +93,7 @@ The job's own log is `<scratch>/<study>/logs/<spec>-<job ID>.out`.
 
 A site is the laptop or a cluster, described by a profile, a TOML file.
 `simlaunch sites` lists them. The profile `local` works as it is. Profiles
-of Trillium, Nibi, Fir and Rorqual come with SimLaunch; they need your account and
+of Trillium, Nibi, Fir, Rorqual and LUMI come with SimLaunch; they need your account and
 your directories, in a file of your own:
 
 ```toml
@@ -114,7 +114,8 @@ carry over with Globus and run there with a reviewed script, and reads what
 comes back ([`SITES.md`](SITES.md#connect)). TreeAMR's GPU tests have run
 there this way, side by side on two GCDs, and its MPI+GPU acceptance run
 with Cray MPICH on one node and on two, one rank per GCD. `list`, `usage
---measure` and `delete` work through the relay too.
+--measure` and `delete` work through the relay too. LUMI (EuroHPC), whose GPU
+nodes are Frontier's, is reached with ssh; both TreeAMR runs have passed there.
 
 A profile for another cluster goes into the same directory.
 [`SITES.md`](SITES.md) is the reference: where profiles are looked for,
