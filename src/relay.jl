@@ -221,7 +221,6 @@ function site_step_start(io::IO, site::Site, study, what)
           CODE=$(shpath(study_code(site, study)))
           SCRATCH=$(shpath(study_scratch(site, study)))
           REPORT=$(shpath(study_report(site, study)))       # comes back with every pull
-          JULIA=$(shpath(site.julia_bin))
           refuse() { echo "simlaunch: \$*" >&2; exit 1; }
 
           echo "=== $what, on \$(hostname -s), \$(date -u +%FT%TZ) ==="

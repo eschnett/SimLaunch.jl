@@ -501,7 +501,8 @@ one with the study's directories on its sites ("Delete" below).
 needs no network, writes nothing to the depot and compiles nothing it did not
 compile before. It runs once per study and site, for the specs it is given,
 and again only when a spec adds an environment, a Julia version or Julia
-flags.
+flags. Before anything else it pins the study's Julia ("The study's Julia"
+below).
 
 1. **Registry and instantiate**, on the login node, with
    `JULIA_PKG_PRECOMPILE_AUTO=0`: `Pkg.Registry.update()`, then
@@ -549,9 +550,50 @@ flags.
    be stale (Symmetry, job 600484, which stopped at its check with "not
    precompiled"). The `prepared` file of a depot names each combination
    with the Julia build that compiled it (`julia 1.14.0-beta1`), which
-   `prepare` and `submit` ask of the site's binary: when a juliaup channel
-   moves on to a new build, the combination is not prepared any more, and
-   `prepare` compiles it again.
+   `prepare` and `submit` ask of the study's pinned Julia: where that no
+   longer runs, the combination is not prepared.
+
+**The study's Julia.** A run depends on its Julia version as on its package
+versions, and a manifest and a compiled cache are for one Julia. The first
+`prepare` on a site therefore pins the exact version of each Julia that the
+study uses there, and nothing later moves it: a newer Julia is a new study
+(principle 1). Until 2026-12-29 a script called juliaup's launcher, which
+chose the version when the job started. Tried on the laptop with 1.12.7 and
+1.13.6, a change of the default
+
+- stopped a queued job at its check, with "not precompiled";
+- moved a running job to the new Julia at its next run, which compiled inside
+  the job and was reported as finished, since only the job's start was checked;
+- was hidden by `prepare` run again, which compiled for the new Julia beside
+  manifests that still named the old one.
+
+And `juliaup update` deletes the version it replaces at once, also under a
+job that runs it, unless another channel names it.
+
+The pin is a file on the site, `<study>/julia/<name>`, a bash script of one
+command such as `exec ~/.juliaup/bin/julia +1.13.6 "$@"`, with the version
+in a comment (`templates/pin_julia.sh`). `<name>` is `default` for the site's
+own Julia, `julia-1.13` for a run's `julia`, `mpi-<recipe>` for a recipe's.
+Everything starts Julia through it: `prepare`, precompile jobs, batch
+scripts, ranks and `combine`. It is on the site, not in the generated script,
+because the laptop cannot ask a relay site for a version, and a bundle that
+prepares and submits is written before anything is pinned.
+
+- Where the Julia is juliaup's, `prepare` runs `juliaup add <version>`: a
+  channel of an exact version does not move, and an update does not delete
+  what it names. The channel must be the same build as the one asked for (its
+  `Sys.BINDIR` is compared), so a nightly or a linked channel is refused.
+- Any other binary, such as a patched copy, is pinned by its path and its
+  version.
+- A script checks the version at the job's start and again before every run,
+  since a binary can be replaced under a job. `simlaunch-job.toml` records it.
+- `prepare` installs a version again that is gone.
+- Each site pins its own, as it resolves its own manifests: two sites
+  prepared at different times can differ, which `prepare` reports with the
+  packages.
+- A study prepared before there were pins gets them at its next `prepare`,
+  which `submit` asks for: the Julia that is the site's then.
+- SimLaunch removes no Julia, since other studies and the user may use it.
 
 **The study's depot.** Every study has Julia depots of its own on each site,
 one per architecture of the site's profile,
@@ -634,8 +676,8 @@ It cannot remove one: a site may be unable to install what another resolved.
 Prepare writes its log to `<scratch root>/<study>/prepare.log`. `submit`
 refuses a job whose study is not prepared on that site, or whose spec names a
 combination prepare has not compiled, and says which. The generated script
-checks the same before each run (`Base.isprecompiled` under the run's Julia
-and flags) and fails at once, since a stale cache on a read-only depot
+checks the same when the job starts (`Base.isprecompiled` under each run's
+Julia and flags) and fails at once, since a stale cache on a read-only depot
 otherwise means a silent compile in every run.
 
 ## Job specs and generated scripts
@@ -726,7 +768,8 @@ expands into a scan, `threads = [1, 8, 16, 32, 64]`), `julia_args`
 and `vars` for environment variables a script reads, such as TreeWaveOLDG's
 `TREEWAVEOLDG_RUNS`. A run's `julia` (`"1.13"`, a version or a juliaup
 channel) runs it with the binary the site's profile names for that version
-in `[julia.versions]`, or else as juliaup's channel, `<bin> +1.13`, in an
+in `[julia.versions]`, or else as juliaup's channel, `<bin> +1.13`, at the
+exact version the study's first `prepare` found there, in an
 environment of its own per version (`envs/default-julia1.13/`). An MPI
 recipe with a Julia of its own excludes it. An `[after]` table names one shell command run inside
 the job after the last run, for a table such as TreeAMR's `mpitable.awk`. It
@@ -770,7 +813,7 @@ each other: `JULIA_EXCLUSIVE` binds threads to the cores from 0 on, whatever
 `numactl` allows, so a run with `ranks` or `placement` is not pinned.
 `node = "cn095"` fixes the node for a benchmark, `sbatch_args =
 ["--exclude=cn112"]` keeps a job off one, and every job directory records
-its host and `lscpu`'s model in `simlaunch-job.toml`, which `fetch` copies
+its Julia version, its host and `lscpu`'s model in `simlaunch-job.toml`, which `fetch` copies
 with the results.
 
 **MPI.** `mpi` names a recipe in the site profile, and `ranks` the number of
@@ -989,14 +1032,14 @@ environment, so they differ in the package only.
   (whole nodes on Trillium, `--mem` always on Symmetry, no partition on Nibi);
 - every `module load` and variable inside the script, since Trillium passes
   no environment;
-- the Julia binary, plain, patched or a juliaup channel, the run's
+- the study's pinned Julia, plain, patched or a juliaup channel, the run's
   environment, and `JULIA_LOAD_PATH` for a stacked one;
 - thread and BLAS counts, and pinning only when asked and safe (never for a
   test suite on a site with the `JULIA_EXCLUSIVE` trap);
 - the output directory under scratch, a new one for every job and made
   read-only when the job ends, and an absolute `--output` path beside it;
-- a check before each run that its environment is precompiled for this Julia
-  and these flags;
+- a check when the job starts that every environment is precompiled for its
+  Julia and these flags, and before each run that its Julia is the pinned one;
 - SimWatch: one live status file per run, marked running, then finished or
   failed with the exit code. The job cannot know a program's progress, which
   SimWatch's Iter, Time, %, Speed and ETA columns show: a program writes its

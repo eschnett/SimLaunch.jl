@@ -43,8 +43,8 @@ One spec makes one job: one batch allocation that holds all its runs. A
 run's output directory is `<scratch>/<study>/<name>-<label>/`. Each job of
 the run has a directory of its own in it, `001-<job ID>/`, with the run's
 `output.log`, the files it writes, and `simlaunch-job.toml`: the job, when
-it started, its host and the host's CPU model, the job's node list and
-partition, and its GPUs.
+it started, its Julia version, its host and the host's CPU model, the job's
+node list and partition, and its GPUs.
 
 An unknown key is an error, never ignored, also in another site's table. A
 table `[site.<name>]` for a site that has no profile here is warned about.
@@ -225,7 +225,29 @@ The value is a Julia version or a juliaup channel, with or without the `+`:
 `"1.14"`, `"1.14.0-beta1"`, `"beta"`. A site runs it with the binary its
 profile names for it in `[julia.versions]`, or else as juliaup's channel,
 `<bin> +1.13` ([`SITES.md`](SITES.md)). `prepare` stops when the site has
-neither; `juliaup add 1.13` there adds the channel. A run with a Julia
+neither; `juliaup add 1.13` there adds the channel.
+
+A study keeps the exact Julia it was first prepared with on a site, as it
+keeps its package versions. The first `prepare` that uses the site's own
+Julia, a version or channel, or an MPI recipe's Julia looks up its exact
+version, such as 1.13.6, and pins it: it writes a small launcher,
+`<code>/<study>/julia/default` (`julia-1.13`, `mpi-<recipe>`), and every
+later `prepare`, `submit` and job of the study starts Julia through that.
+`juliaup update` or another default on the site therefore changes nothing
+for the study, nor for its jobs in the queue: `prepare` also tells juliaup to
+keep the version, with `juliaup add 1.13.6`.
+
+- For a newer Julia, snapshot a new study.
+- If the pinned version is removed, a job stops before its first run and says
+  so, and `prepare` installs it again.
+- A binary that is not juliaup's cannot be kept, only checked: replaced by
+  another version, it is refused.
+- A nightly or a linked channel has no exact version in juliaup, and
+  `prepare` refuses it. Name its binary in `[julia.versions]` instead.
+- The versions stay installed after the study is deleted. `juliaup status`
+  lists them, and `juliaup remove 1.13.6` removes one that no study needs.
+
+A run with a Julia
 version gets an environment of its own, `envs/<variant>-julia1.13/` (with its
 kinds, `envs/default-test-julia1.13/`), since a manifest is written for one
 Julia, and its caches are compiled for that Julia. `julia = ""` in a run is

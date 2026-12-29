@@ -78,7 +78,9 @@ kind of node. PoCL's kernel cache, which KernelAbstractions' CPU backend
 fills, is on scratch (`<scratch>/.pocl/<architecture>/`), where a job can
 write also where the home is read-only, and shared by the site's studies,
 since PoCL keys each kernel by its content. Each site resolves its own
-package versions. `prepare` keeps a copy of every
+package versions and keeps the exact Julia version of the study's first
+`prepare` there, so `juliaup update` does not disturb jobs in the queue.
+`prepare` keeps a copy of every
 manifest a site wrote in `~/.cache/simlaunch/.sites/` and prints the packages
 whose versions differ from the study's other prepared sites.
 

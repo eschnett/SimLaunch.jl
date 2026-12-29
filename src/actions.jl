@@ -16,25 +16,26 @@ end
 
 """
 A combination's line in the `prepared` file: `combo_line` and the Julia
-build it was compiled with, such as `julia 1.14.0-beta1`. A juliaup channel
-moves on to new builds, and a cache of an older one is no use to the new.
+build it was compiled with, such as `julia 1.14.0-beta1`: the version the
+study is pinned to there. A cache of another build is no use to it.
 """
 prepared_line(c::Combo, build) = combo_line(c) * "\tjulia " * build
 
-"Bash text that is the version of the combination's Julia on the site, as `julia --version` says it."
-julia_build_text(site::Site, c::Combo; bin = "\"\$JULIA\"") =
-    "\$($(julia_text(site, c.mpi, c.julia; bin)) --version 2>/dev/null | sed 's/^julia version //')"
+"Bash text that is the version of the combination's pinned Julia on the site, as `julia --version` says it; empty without a pin."
+julia_build_text(site::Site, c::Combo; code = "\"\$CODE\"") =
+    "\$($(julia_text(site, c.mpi, c.julia; code)) --version 2>/dev/null | sed 's/^julia version //')"
 
 "Bash text that is the combination's line in the `prepared` file, written on the site."
 prepared_line_text(site::Site, c::Combo) = "\"\$(printf '%s\\tjulia %s' $(q(combo_line(c))) \"$(julia_build_text(site, c))\")\""
 
 "The lines the `prepared` file needs for the combinations: their Julia builds are asked of the site, each binary once."
-function prepared_lines(site::Site, cs)
+function prepared_lines(site::Site, study, cs)
     isempty(cs) && return String[]
-    texts = [julia_text(site, c.mpi, c.julia; bin = shpath(site.julia_bin)) for c in cs]
+    code = shpath(study_code(site, study))
+    texts = [julia_text(site, c.mpi, c.julia; code) for c in cs]
     commands = unique(texts)
     loads = join(["module load $(q(m)); " for m in site.modules])
-    out = readsite(site, loads * join(["echo \"$(julia_build_text(site, c; bin = shpath(site.julia_bin)))\""
+    out = readsite(site, loads * join(["echo \"$(julia_build_text(site, c; code))\""
                                        for c in cs[[findfirst(==(t), texts) for t in commands]]], "; ") * "; true")
     builds = Dict(zip(commands, split(out, '\n')))
     return [prepared_line(c, strip(get(builds, t, ""))) for (c, t) in zip(cs, texts)]
@@ -69,7 +70,6 @@ function prepare_preamble(io::IO, site::Site, study, arch)
 
           CODE=$(shpath(study_code(site, study)))
           SCRATCH=$(shpath(study_scratch(site, study)))
-          JULIA=$(shpath(site.julia_bin))
           DEPOT=$(shpath(study_depot(site, study, arch)))
           SITE_DEPOT=$(shpath(site.depot))
 
@@ -118,6 +118,31 @@ function precompile_block(io::IO, site::Site, c::Combo; instantiate::Bool)
 end
 
 """
+Bash text that pins the exact version of every Julia the combinations use,
+and of the site's own, which `combine` and the registry's update take
+(PLAN.md, "The study's Julia"). It stops at one that does not run, before
+any environment is written.
+"""
+function pin_julias(io::IO, site::Site, needed)
+    println(io)
+    print(io, read(joinpath(PKGROOT, "templates", "pin_julia.sh"), String))
+    println(io)
+    for (name, c) in unique(first, [("default", nothing); [(julia_name(site, c.mpi, c.julia), c) for c in needed]])
+        recipe, v = c === nothing || name == "default" ? ("", "") : (c.mpi, c.julia)
+        hint = name == "default" ? "the Julia of $(site.name) does not run: check `bin` under [julia] in its profile" :
+               startswith(name, "mpi-") ? "the Julia of the MPI recipe $recipe does not run on $(site.name): check `julia` under [mpi.$recipe] in its profile" :
+               "Julia $v does not run on $(site.name): " *
+               (haskey(site.julia_versions, v) ? "check [julia.versions] in its profile" :
+                "add it with `juliaup add $v`, or name its binary in [julia.versions] of the profile")
+        println(io, "(")                               # a recipe's modules and variables stay in here
+        recipe_setup(io, site, recipe)
+        println(io, "pin_julia $(q(name)) $(q(hint)) $(profile_julia(site, recipe, v))")
+        println(io, ")")
+    end
+    return
+end
+
+"""
 The bash script that makes a study runnable on a site, run on its login
 node: it instantiates every environment and, on a site whose login node is
 the compute nodes' CPU, precompiles too.
@@ -137,16 +162,11 @@ function prepare_script(site::Site, study, needed)
           exec > >(tee -a "\$SCRATCH/prepare.log") 2>&1
           echo "=== prepare $study on $(site.name), host \$(hostname -s), \$(date) ==="
           """)
+    pin_julias(io, site, needed)
     site.registry_update && print(io, """
 
-                                  "\$JULIA" --startup-file=no -e 'using Pkg; Pkg.Registry.update()'
+                                  $(julia_text(site, "")) --startup-file=no -e 'using Pkg; Pkg.Registry.update()'
                                   """)
-    # every Julia version the specs name runs here, before anything is written
-    for v in unique!(filter(!isempty, [c.julia for c in needed]))
-        println(io, "$(julia_text(site, "", v)) --version >/dev/null 2>&1 || { echo \"Julia $v does not run on $(site.name): ",
-                haskey(site.julia_versions, v) ? "check [julia.versions] in its profile" :
-                "add it with \\`juliaup add $v\\`, or name its binary in [julia.versions] of the profile", "\" >&2; exit 1; }")
-    end
     for c in unique(c -> c.envdir, needed)
         julia = julia_text(site, c.mpi, c.julia)
         kinds = env_kinds(c.env)
@@ -306,7 +326,7 @@ function precompile_on_compute(site::Site, study, needed; poll = 20, io::IO = st
     for (arch, gpu) in unique!([(c.arch, c.gpu) for c in needed])
         precompile_where(site, arch) == "compute" || continue
         mine = [c for c in needed if c.arch == arch && c.gpu == gpu]
-        lines = prepared_lines(site, mine)
+        lines = prepared_lines(site, study, mine)
         missing_combos() = (have = prepared(site, study, arch); [c for (c, l) in zip(mine, lines) if l ∉ have])
         isempty(missing_combos()) && continue
         acquire_lock(site, study, arch; poll, io)
@@ -613,7 +633,7 @@ function submit_job(job::Job, spec; chain::Integer = 1, successor::Bool = true, 
     s, study = job.site, job.study
     have = prepared(s, study, job_arch(job))
     cs = combos(job)
-    for (combo, line) in zip(cs, prepared_lines(s, cs))
+    for (combo, line) in zip(cs, prepared_lines(s, study, cs))
         line in have && continue
         fail("study $study is not prepared on $(s.name) for $(combo_text(combo))",
              "; run `simlaunch prepare $study --site $(s.name) --spec $spec`")

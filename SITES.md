@@ -350,7 +350,7 @@ since its jobs run where it compiles. A target does not start with
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `bin` | `"julia"` | The Julia of the site. May start with `~/` |
+| `bin` | `"julia"` | The Julia of the site. May start with `~/`. A study's first `prepare` pins its exact version ([`SPEC.md`](SPEC.md#julia-versions)), so a change here, or in `versions` or a recipe's `julia`, is for studies prepared later |
 | `versions` | none | A table: a Julia version, as a spec's `julia` names it, and the binary that runs it, such as `"1.14" = "~/julia-1.14.0-beta1/bin/julia"`. A version that is not here runs as juliaup's channel, `<bin> +1.14`, so `bin` must be juliaup's launcher for it |
 | `depot` | `"~/.julia"` | The site's shared depot: packages, artifacts, registries. Compiled caches are the study's own |
 | `modules` | none | Environment modules that every job loads |
