@@ -2026,7 +2026,12 @@ Milestones 1 to 3 of the plan's four are implemented.
     passing in job 3140496 with PoCL's cache in the study's scratch (36 MB
     after the gate), where it had failed without (3138203), and again in
     job 3140924 with the cache shared by the site's studies, in
-    `<scratch>/.pocl/default` (35 MB after it).
+    `<scratch>/.pocl/default` (35 MB after it). On 2026-12-29 the study's
+    pinned Julia ("The study's Julia"), with a toy project in job 3253850
+    of 15 seconds: `prepare` added the channel 1.13.5 to the site's juliaup
+    beside `release`, and one run used it; four MPI ranks under `mpiabi`
+    used the patched 1.13.4, pinned by its path. Both loaded the caches that
+    `prepare` had compiled.
   - `fir`: S1's sweep from the same spec, with the same results, and the
     octant row below on one H100, after a precompile job on a GPU node. On
     2026-12-13 the MPI probe of "CUDA.jl's memory pool and UCX" on four
@@ -2156,7 +2161,12 @@ Milestones 1 to 3 of the plan's four are implemented.
   environment and with its own `compiled/v1.x` in the study's depot.
 - Not yet run with a real code: restart chains. A real pre-emption
   has not happened, only its signal.
-- Not yet run on a cluster: a run's own Julia version, and `snapshot --rev`.
+- Run on the laptop by hand, on 2026-12-29: the default of a real juliaup
+  (a copy of its own) changed from 1.13.6 to 1.12.7 during a job, and the
+  job's later runs stayed at 1.13.6.
+- Not yet run on a cluster: a run's own Julia version, `snapshot --rev`, and
+  a `juliaup update` under a queued job. The pinned Julia has not been
+  through the relay to Frontier, only through the tests' fake one.
 - Not yet: the memory part of the resource check; `--snapshot-pins`.
 
 ## Plan and open questions
