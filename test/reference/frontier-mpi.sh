@@ -25,7 +25,6 @@ DEPOT=/lustre/orion/abc123/scratch/user/simlaunch/studies/toy/depot-zen3      # 
 POCL_CACHE=/lustre/orion/abc123/scratch/user/simlaunch/output/.pocl/zen3      # PoCL's kernels for this architecture, shared by the site's studies
 SCRATCH=/lustre/orion/abc123/scratch/user/simlaunch/output/toy
 REPORT=/lustre/orion/abc123/scratch/user/relay/from-frontier/simlaunch/toy        # a relay site's report tree, which comes back with every pull; empty: none
-JULIA="$HOME"/.juliaup/bin/julia
 USE_SLURM=1
 TIME_LIMIT=3600        # seconds; empty: none
 NODES=1
@@ -33,6 +32,7 @@ GPUS=8
 LABELS=(r8 r2)
 THREADS=(7 28)
 RANKS=(8 2)
+JULIAS=(default default)        # each run's Julia in $CODE/julia, its version pinned by `prepare`
 JOBDIRS=()
 SKIP=()
 PIDS=()
@@ -53,6 +53,28 @@ run_dir() {   # RUN-INDEX: the run's directory, which holds one directory per jo
 node_list() {
     scontrol show hostnames "$SLURM_JOB_NODELIST" |
         awk -v n="$1" -v s="${2:-}" 'NR <= n { printf "%s%s%s", (NR > 1 ? "," : ""), $0, s }'
+}
+
+# pinned_version JULIA: the version that one of the study's Julias, a file in $CODE/julia, is pinned to.
+pinned_version() {
+    sed -n 's/^# version: //p' "$1" 2>/dev/null
+}
+
+# check_julia JULIA: fails, and says why, unless this Julia runs and is the version it is pinned to.
+check_julia() {
+    local want have channel
+    want=$(pinned_version "$1")
+    have=$("$1" --version 2>/dev/null | sed 's/^julia version //')
+    if [ -n "$want" ] && [ "$have" = "$want" ]; then return 0; fi
+    if [ -z "$want" ]; then
+        echo "$1 is missing: run \`simlaunch prepare\` for this study, site and spec" >&2
+        return 1
+    fi
+    channel=$(sed -n 's/^# juliaup channel: //p' "$1")
+    if [ -n "$have" ]; then have="is Julia $have"; else have="does not run"; fi
+    echo "study $STUDY is pinned to Julia $want on $SITE, but $1 $have." \
+         "Install that version again${channel:+ with \`juliaup add $channel\`} on $SITE" >&2
+    return 1
 }
 
 sw_now() {
@@ -363,6 +385,7 @@ job_record() {
     echo "job_id = \"$JOBID\""
     echo "started = $(sw_now)"
     echo "host = \"$(hostname -s)\""
+    echo "julia = \"$(pinned_version "$CODE/julia/${JULIAS[$1]}")\""
     echo "cpu = \"$(cpu_model)\"        # of this host; a job's other nodes can differ"
     if [ -n "${SLURM_JOB_NODELIST:-}" ]; then echo "nodes = \"$SLURM_JOB_NODELIST\""; fi
     if [ -n "${SLURM_JOB_PARTITION:-}" ]; then echo "partition = \"$SLURM_JOB_PARTITION\""; fi
@@ -583,24 +606,26 @@ for i in "${!LABELS[@]}"; do
     mkdir -p "${JOBDIRS[$i]}" || exit 1
 done
 
-# The environment must be precompiled for this Julia and these flags:
-# a job compiles nothing.
+# Julia must be the version that the study is pinned to, and the environment
+# precompiled for it and these flags: a job compiles nothing.
 (
     set +u; module load craype-accel-amd-gfx90a; set -u
     export MPICH_GPU_SUPPORT_ENABLED=1
-    "$JULIA" --startup-file=no --project="$CODE"/envs/default-test+amdgpu+mpi-cray "$TOOLS"/check_precompiled.jl
+    check_julia "$CODE"/julia/default && "$CODE"/julia/default --startup-file=no --project="$CODE"/envs/default-test+amdgpu+mpi-cray "$TOOLS"/check_precompiled.jl
 ) || exit 3
 
 # The runs. Each starts in its own job directory, with its output in output.log.
 run_0() {   # r8
     set +u; module load craype-accel-amd-gfx90a; set -u
     export MPICH_GPU_SUPPORT_ENABLED=1
-    exec env -u SLURM_CPUS_PER_TASK srun --nodes=1 --ntasks=8 --cpus-per-task=7 --gpus-per-task=1 --gpu-bind=closest --kill-on-bad-exit=1 "$JULIA" -t 7 --project="$CODE"/envs/default-test+amdgpu+mpi-cray "$PROJECT"/x.jl
+    check_julia "$CODE"/julia/default || exit 1
+    exec env -u SLURM_CPUS_PER_TASK srun --nodes=1 --ntasks=8 --cpus-per-task=7 --gpus-per-task=1 --gpu-bind=closest --kill-on-bad-exit=1 "$CODE"/julia/default -t 7 --project="$CODE"/envs/default-test+amdgpu+mpi-cray "$PROJECT"/x.jl
 }
 run_1() {   # r2
     set +u; module load craype-accel-amd-gfx90a; set -u
     export MPICH_GPU_SUPPORT_ENABLED=1
-    exec env -u SLURM_CPUS_PER_TASK srun --nodes=1 --ntasks=2 --cpus-per-task=28 --gpus-per-task=4 --gpu-bind=closest --kill-on-bad-exit=1 "$JULIA" -t 28 --project="$CODE"/envs/default-test+amdgpu+mpi-cray "$PROJECT"/x.jl
+    check_julia "$CODE"/julia/default || exit 1
+    exec env -u SLURM_CPUS_PER_TASK srun --nodes=1 --ntasks=2 --cpus-per-task=28 --gpus-per-task=4 --gpu-bind=closest --kill-on-bad-exit=1 "$CODE"/julia/default -t 28 --project="$CODE"/envs/default-test+amdgpu+mpi-cray "$PROJECT"/x.jl
 }
 
 # One run after another.

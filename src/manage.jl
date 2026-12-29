@@ -267,8 +267,10 @@ function combine(study::AbstractString, spec::AbstractString; site::AbstractStri
     written = String[]
     for r in job.runs
         run = "$(job.name)-$(r.label)"
+        julia = julia_text(s, "", r.julia; code = shpath(code))
         script = """
             set -eu
+            [ -x $julia ] || { echo "study $study has no pinned Julia here yet: run simlaunch prepare for it again" >&2; exit 1; }
             cd $(q(joinpath(scratch, run)))
             dirs=()
             for d in [0-9][0-9][0-9]-*; do [ -d "\$d" ] && dirs+=("\$PWD/\$d"); done
@@ -277,7 +279,7 @@ function combine(study::AbstractString, spec::AbstractString; site::AbstractStri
             mkdir "combined-\$n"; cd "combined-\$n"
             export JULIA_DEPOT_PATH=$(shpath(joinpath(scratch, "combine-depot"))):$(shpath(study_depot(s, study, s.login_arch))):
             unset JULIA_LOAD_PATH JULIA_PROJECT JULIA_CPU_TARGET
-            $(julia_text(s, "", r.julia; bin = shpath(s.julia_bin))) --startup-file=no --project=$(shpath(joinpath(code, r.envdir))) $(shpath(joinpath(code, "src", job.project, job.combine[1]))) $(join(q.(job.combine[2:end]), " ")) "\${dirs[@]}" > combine.log 2>&1 || { cat combine.log >&2; exit 1; }
+            $julia --startup-file=no --project=$(shpath(joinpath(code, r.envdir))) $(shpath(joinpath(code, "src", job.project, job.combine[1]))) $(join(q.(job.combine[2:end]), " ")) "\${dirs[@]}" > combine.log 2>&1 || { cat combine.log >&2; exit 1; }
             cd ..; chmod -R a-w "combined-\$n"; echo "\$PWD/combined-\$n"
             """
         out = strip(readsite(s, script))

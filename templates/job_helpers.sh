@@ -11,6 +11,28 @@ node_list() {
         awk -v n="$1" -v s="${2:-}" 'NR <= n { printf "%s%s%s", (NR > 1 ? "," : ""), $0, s }'
 }
 
+# pinned_version JULIA: the version that one of the study's Julias, a file in $CODE/julia, is pinned to.
+pinned_version() {
+    sed -n 's/^# version: //p' "$1" 2>/dev/null
+}
+
+# check_julia JULIA: fails, and says why, unless this Julia runs and is the version it is pinned to.
+check_julia() {
+    local want have channel
+    want=$(pinned_version "$1")
+    have=$("$1" --version 2>/dev/null | sed 's/^julia version //')
+    if [ -n "$want" ] && [ "$have" = "$want" ]; then return 0; fi
+    if [ -z "$want" ]; then
+        echo "$1 is missing: run \`simlaunch prepare\` for this study, site and spec" >&2
+        return 1
+    fi
+    channel=$(sed -n 's/^# juliaup channel: //p' "$1")
+    if [ -n "$have" ]; then have="is Julia $have"; else have="does not run"; fi
+    echo "study $STUDY is pinned to Julia $want on $SITE, but $1 $have." \
+         "Install that version again${channel:+ with \`juliaup add $channel\`} on $SITE" >&2
+    return 1
+}
+
 sw_now() {
     date -u +%Y-%m-%dT%H:%M:%SZ
 }
@@ -319,6 +341,7 @@ job_record() {
     echo "job_id = \"$JOBID\""
     echo "started = $(sw_now)"
     echo "host = \"$(hostname -s)\""
+    echo "julia = \"$(pinned_version "$CODE/julia/${JULIAS[$1]}")\""
     echo "cpu = \"$(cpu_model)\"        # of this host; a job's other nodes can differ"
     if [ -n "${SLURM_JOB_NODELIST:-}" ]; then echo "nodes = \"$SLURM_JOB_NODELIST\""; fi
     if [ -n "${SLURM_JOB_PARTITION:-}" ]; then echo "partition = \"$SLURM_JOB_PARTITION\""; fi

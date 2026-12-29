@@ -83,17 +83,32 @@ function sbatch_header(io::IO, site::Site, type::NodeType; queue, gpus, time, na
 end
 
 """
-The Julia binary of a run or a combination, as bash text: its MPI recipe's;
-for a Julia version, the binary the profile names for it, or else juliaup's
-channel of `bin`; else `bin`, the site's own.
+The Julia that a study's first `prepare` pins for a run or a combination, as
+bash text: its MPI recipe's; for a Julia version, the binary the profile
+names for it, or else juliaup's channel of the site's own; else the site's
+own. Only `prepare` starts it by this name: see `julia_text`.
 """
-function julia_text(site::Site, recipe, julia = ""; bin = "\"\$JULIA\"")
+function profile_julia(site::Site, recipe, julia = "")
     rec = isempty(recipe) ? nothing : site.mpi[recipe]
     rec === nothing || rec.julia_bin === nothing || return shpath(rec.julia_bin)
-    isempty(julia) && return bin
+    isempty(julia) && return shpath(site.julia_bin)
     haskey(site.julia_versions, julia) && return shpath(site.julia_versions[julia])
-    return "$bin +$julia"                              # juliaup's channel
+    return "$(shpath(site.julia_bin)) +$julia"         # juliaup's channel
 end
+
+"The name of a run's or a combination's pinned Julia, a file in the study's `julia/` on the site."
+function julia_name(site::Site, recipe, julia = "")
+    isempty(recipe) || site.mpi[recipe].julia_bin === nothing || return "mpi-$recipe"
+    return isempty(julia) ? "default" : "julia-$julia"
+end
+
+"""
+The Julia of a run or a combination, as bash text: the study's launcher of
+the exact version that its first `prepare` pinned on the site
+(`templates/pin_julia.sh`). `code` is the study's directory there, as bash
+text.
+"""
+julia_text(site::Site, recipe, julia = ""; code = "\"\$CODE\"") = "$code/julia/$(q(julia_name(site, recipe, julia)))"
 
 "Bash lines that load a recipe's modules and export its variables."
 function recipe_setup(io::IO, site::Site, recipe; indent = "")
@@ -262,7 +277,6 @@ function generate(job::Job; script = "", successor = true)
           POCL_CACHE=$(shpath(site_pocl_cache(site, job_arch(job))))      # PoCL's kernels for this architecture, shared by the site's studies
           SCRATCH=$(shpath(scratch))
           REPORT=$(isrelay(site) ? shpath(study_report(site, job.study)) : "")        # a relay site's report tree, which comes back with every pull; empty: none
-          JULIA=$(shpath(site.julia_bin))
           USE_SLURM=$(site.slurm ? 1 : 0)
           TIME_LIMIT=$(something(job.time, ""))        # seconds; empty: none
           NODES=$(job.nodes)
@@ -270,6 +284,7 @@ function generate(job::Job; script = "", successor = true)
           LABELS=($(join(q.(r.label for r in job.runs), " ")))
           THREADS=($(join((r.threads for r in job.runs), " ")))
           RANKS=($(join((r.ranks for r in job.runs), " ")))
+          JULIAS=($(join((q(julia_name(site, r.mpi, r.julia)) for r in job.runs), " ")))        # each run's Julia in \$CODE/julia, its version pinned by `prepare`
           JOBDIRS=()
           SKIP=()
           PIDS=()
@@ -373,11 +388,12 @@ function generate(job::Job; script = "", successor = true)
     print(io, """
           done
 
-          # The environment must be precompiled for this Julia and these flags:
-          # a job compiles nothing.
+          # Julia must be the version that the study is pinned to, and the environment
+          # precompiled for it and these flags: a job compiles nothing.
           """)
     for (recipe, args, envdir, julia) in unique!([(r.mpi, r.julia_args, r.envdir, r.julia) for r in job.runs])
-        check = join([julia_text(site, recipe, julia), q.(args)..., "--startup-file=no", "--project=\"\$CODE\"/$(q(envdir))",
+        bin = julia_text(site, recipe, julia)
+        check = join(["check_julia", bin, "&&", bin, q.(args)..., "--startup-file=no", "--project=\"\$CODE\"/$(q(envdir))",
                       "\"\$TOOLS\"/check_precompiled.jl", "||", "exit", "3"], " ")
         if isempty(recipe) || isempty(site.mpi[recipe].modules)
             println(io, check)
@@ -393,6 +409,7 @@ function generate(job::Job; script = "", successor = true)
     for (k, r) in enumerate(job.runs)
         println(io, "run_$(k - 1)() {   # $(r.label)")
         recipe_setup(io, site, r.mpi; indent = "    ")
+        println(io, "    check_julia ", julia_text(site, r.mpi, r.julia), " || exit 1")
         println(io, "    exec ", run_command(job, r))
         println(io, "}")
     end

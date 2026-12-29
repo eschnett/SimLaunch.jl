@@ -20,7 +20,7 @@ for name in sort!(names)
 end
 
 if isempty(missing_packages)
-    println("precompiled: ", length(names), " packages of ", Base.active_project())
+    println("precompiled for julia ", VERSION, ": ", length(names), " packages of ", Base.active_project())
 else
     println(stderr, "not precompiled for julia ", VERSION, " with these flags: ", join(missing_packages, ", "))
     println(stderr, "run `simlaunch prepare` for this study, site and spec")

@@ -84,6 +84,11 @@ user's profile directory (`~/.config/simlaunch/sites`); the tests use both.
   `JULIA_DEPOT_PATH="<study>/depot-<architecture>:"`, never with `~/.julia`
   or another architecture's depot (PLAN.md, "Site profiles" and "Prepare").
   A target in `[arch]` does not start with `generic`.
+- A study's Julia is pinned by its first `prepare` on a site: anything that
+  starts Julia there goes through `julia_text`, the launcher in the study's
+  `julia/`, never the profile's binary (PLAN.md, "The study's Julia"). The
+  tests use a fake juliaup; never run `juliaup add`, `update` or `remove` on
+  Erik's own.
 - Cancel a SimLaunch job with `simlaunch cancel <study> <spec>`, not with a
   plain `scancel`, which leaves a queued run `queued` and SimWatch showing
   it as lost. Ask Erik first, as for a job.

@@ -336,10 +336,13 @@ end
             @test [r.envdir for r in j.runs] == ["envs/default-julia1.14", "envs/default-test-julia1.13", "src/Toy"]
             @test [c.julia for c in SimLaunch.combos(j)] == ["1.14", "1.13", ""]
             script = generate(j)
-            @test occursin("\"\$JULIA\" +1.14 -t 32", script) && occursin("\"\$JULIA\" +1.13 -t 32", script)
-            @test occursin("\"\$JULIA\" +1.14 --startup-file=no --project=\"\$CODE\"/envs/default-julia1.14 \"\$TOOLS\"/check_precompiled.jl", script)
+            @test occursin("\"\$CODE\"/julia/julia-1.14 -t 32", script) && occursin("\"\$CODE\"/julia/julia-1.13 -t 32", script)
+            @test occursin("\"\$CODE\"/julia/julia-1.14 --startup-file=no --project=\"\$CODE\"/envs/default-julia1.14 \"\$TOOLS\"/check_precompiled.jl", script)
             script = generate(job(spec_text(versions; top = "julia = \"9.9\""), loc))
-            @test occursin("$(SimLaunch.shpath(joinpath(Sys.BINDIR, "julia"))) -t", script) && !occursin("+9.9", script)
+            @test occursin("\"\$CODE\"/julia/julia-9.9 -t", script)
+            # what a prepare pins: the binary the profile names, or juliaup's channel
+            @test SimLaunch.profile_julia(loc, "", "9.9") == SimLaunch.shpath(joinpath(Sys.BINDIR, "julia"))
+            @test SimLaunch.profile_julia(trillium, "", "1.14") == "\"\$HOME\"/.juliaup/bin/julia +1.14"
             @test_throws "is a Julia version" job(spec_text(RUNS; top = "julia = \"1 14\""), loc)
             # a spec's description, else the study's note, for SimWatch
             @test job(spec_text(RUNS), loc; note = "the study").description == "the study"
@@ -616,9 +619,9 @@ end
                       "gpus = { request = \"\", cores = 7, max = 8, launch = \"srun --ntasks=%t --gpus-per-task=%d\", " *
                       "wrap = \"pick %d %c\" }\n")
                 wrapped = generate(onfrontier(ranked; site = load_site("frontier-wrap")))
-                @test occursin("srun --ntasks=8 --gpus-per-task=1 --kill-on-bad-exit=1 pick 1 7 \"\$JULIA\" ", wrapped)
-                @test occursin("srun --ntasks=2 --gpus-per-task=4 --kill-on-bad-exit=1 pick 4 28 \"\$JULIA\" ", wrapped)
-                @test occursin("srun --ntasks=1 --gpus-per-task=4 pick 4 28 \"\$JULIA\" ", generate(onfrontier(pair(8); site = load_site("frontier-wrap"))))
+                @test occursin("srun --ntasks=8 --gpus-per-task=1 --kill-on-bad-exit=1 pick 1 7 \"\$CODE\"/julia/default ", wrapped)
+                @test occursin("srun --ntasks=2 --gpus-per-task=4 --kill-on-bad-exit=1 pick 4 28 \"\$CODE\"/julia/default ", wrapped)
+                @test occursin("srun --ntasks=1 --gpus-per-task=4 pick 4 28 \"\$CODE\"/julia/default ", generate(onfrontier(pair(8); site = load_site("frontier-wrap"))))
                 write(joinpath(root, "nosites", "frontier-wrap.toml"),
                       "base = \"frontier\"\n[[slurm.nodes]]\nname = \"mi250x\"\narch = \"zen3\"\nqueues = [{ partition = \"batch\" }]\n" *
                       "gpus = { request = \"--gpus=%d\", cores = 7, max = 8, wrap = \"pick\" }\n")
@@ -666,7 +669,7 @@ end
                 @test occursin("srun --nodes=2 --ntasks=4 --cpus-per-task=28 --gpus-per-task=4 ", script)
                 @test occursin("srun --nodes=2 --ntasks=16 --cpus-per-task=7 --gpus-per-task=1 ", script)
                 @test occursin("srun --nodes=1 --ntasks=8 --cpus-per-task=7 --gpus-per-task=1 ", script)
-                @test occursin("srun --nodes=1 --ntasks=1 --cpus-per-task=56 --gpus-per-task=8 --gpu-bind=closest \"\$JULIA\" -t 7 ", script)
+                @test occursin("srun --nodes=1 --ntasks=1 --cpus-per-task=56 --gpus-per-task=8 --gpu-bind=closest \"\$CODE\"/julia/default -t 7 ", script)
                 @test occursin("nodes: 2\nGPUs: 16, 8 on each node, with its 56 cores\n", sprint(SimLaunch.describe, j))
                 @test_throws "a multiple of 8" onfrontier(replace(multi, "gpus = 16" => "gpus = 12"))
                 @test_throws "3 ranks cannot share the 16 GPUs of the job evenly" onfrontier(replace(multi, "ranks = 4\n" => "ranks = 3\n"))
@@ -827,7 +830,7 @@ end
             @test isfile(joinpath(env, "Project.toml")) && isfile(joinpath(env, "Manifest.toml"))
             marker = SimLaunch.prepared_file(loc, "toy", only(loc.types).arch)
             @test "envs/default-julia9.9\tjulia $VERSION" in readlines(marker)
-            # compiled by another build of that Julia, as when a juliaup channel has moved on: not prepared
+            # compiled by another build of that Julia than the one pinned: not prepared
             write(marker, replace(read(marker, String), "envs/default-julia9.9\tjulia $VERSION" => "envs/default-julia9.9\tjulia 9.9.0"))
             @test_throws "not prepared" submit("toy", f; site = "local", io = devnull)
             redirect_stdout(devnull) do
@@ -844,6 +847,124 @@ end
                 prepare("toy"; site = "local", specs = [bad], io = devnull)
             end
             @test occursin("Julia 8.8 does not run on local", read(joinpath(scratch, "prepare.log"), String))
+        end
+
+        @testset "the study's Julia is pinned" begin
+            # a juliaup that does not exist: `channels/<name>` holds a build, `db/<name>` what `add` would install,
+            # and `release` is the default. `update` moves `release` on and deletes the build no channel names.
+            up = mkpath(joinpath(root, "juliaup"))
+            foreach(d -> mkpath(joinpath(up, d)), ("bin", "channels", "db", "builds"))
+            real = SimLaunch.shpath(joinpath(Sys.BINDIR, "julia"))
+            script(file, text) = (write(file, "#!/bin/bash\n" * text); chmod(file, 0o755))
+            script(joinpath(up, "builds", "now"), "exec $real \"\$@\"\n")
+            script(joinpath(up, "builds", "new"), """
+                   case "\$*" in --version) echo "julia version 99.1.0" ;; *Sys.BINDIR*) echo "99.1.0 /new" ;; *) exit 1 ;; esac
+                   """)
+            script(joinpath(up, "bin", "launcher"), """
+                   c=release; case \${1:-} in +*) c=\${1#+}; shift ;; esac
+                   [ -f $(SimLaunch.q(up))/channels/"\$c" ] || { echo "no channel \$c" >&2; exit 1; }
+                   exec $(SimLaunch.q(up))/builds/"\$(cat $(SimLaunch.q(up))/channels/"\$c")" "\$@"
+                   """)
+            symlink("launcher", joinpath(up, "bin", "julia"))
+            script(joinpath(up, "bin", "juliaup"), """
+                   [ "\$1" = add ] && [ -f $(SimLaunch.q(up))/db/"\$2" ] || { echo "'\$2' is not a valid channel" >&2; exit 1; }
+                   cp $(SimLaunch.q(up))/db/"\$2" $(SimLaunch.q(up))/channels/
+                   """)
+            channel(name, build) = write(joinpath(up, "channels", name), build)
+            channel("release", "now"); channel("dev", "new")
+            write(joinpath(up, "db", string(VERSION)), "now")
+            # the profile finds the launcher through a link, as on a laptop with a `julia` elsewhere on its PATH
+            symlink(joinpath(up, "bin", "julia"), joinpath(up, "julia-link"))
+            write(joinpath(sites, "juliaup.toml"), """
+                  name = "juliaup"
+                  [paths]
+                  code = "$(joinpath(root, "upsite", "code"))"
+                  scratch = "$(joinpath(root, "upsite", "scratch"))"
+                  [julia]
+                  bin = "$(joinpath(up, "julia-link"))"
+                  depot = "$(joinpath(root, "depot"))"
+                  registry_update = false
+                  """)
+            site = load_site("juliaup")
+            code, out = study_code(site, "toy"), study_scratch(site, "toy")
+            runs = """
+                   [[run]]
+                   label = "a"
+                   cmd = "examples/hello.jl n=3"
+                   threads = 1
+                   """
+            f = spec("name = \"pin\"\n" * runs)
+            quietly(g) = redirect_stdout(g, devnull)
+            quietly(() -> prepare("toy"; site = "juliaup", specs = [f], io = devnull))
+            pin = joinpath(code, "julia", "default")
+            text = read(pin, String)
+            @test occursin("# version: $VERSION\n", text) && occursin(" +$VERSION \"\$@\"\n", text) && !iswritable(pin)
+            @test isfile(joinpath(up, "channels", string(VERSION)))              # so an update does not delete it
+            # `juliaup update`: the study's jobs, and a later prepare, stay with their Julia
+            channel("release", "new")
+            @test strip(read(`$(joinpath(up, "bin", "julia")) --version`, String)) == "julia version 99.1.0"
+            jobid = submit("toy", f; site = "juliaup", io = devnull)
+            @test only(wait_for(out, ["pin-a"]))["status"] == "finished"
+            record = TOML.parsefile(joinpath(out, "pin-a", "001-$jobid", "simlaunch-job.toml"))
+            @test record["julia"] == string(VERSION)
+            quietly(() -> prepare("toy"; site = "juliaup", specs = [f], io = devnull))
+            @test read(pin, String) == text
+            @test length(readlines(SimLaunch.prepared_file(site, "toy", only(site.types).arch))) == 1
+            # the pinned version is gone: a job that is queued already says so, `submit` refuses, `prepare` repairs it
+            batch = joinpath(code, "jobs", only(filter(n -> startswith(n, "pin-") && endswith(n, ".sh"), readdir(joinpath(code, "jobs")))))
+            rm(joinpath(up, "channels", string(VERSION)))
+            log = IOBuffer()
+            p = run(pipeline(ignorestatus(addenv(`bash $batch`, "SIMLAUNCH_JOB_ID" => "Lgone")); stdout = log, stderr = log))
+            @test p.exitcode == 3
+            @test occursin("study toy is pinned to Julia $VERSION on juliaup, but $pin does not run. " *
+                           "Install that version again with `juliaup add $VERSION` on juliaup", String(take!(log)))
+            @test_throws "not prepared" submit("toy", f; site = "juliaup", io = devnull)
+            quietly(() -> prepare("toy"; site = "juliaup", specs = [f], io = devnull))
+            @test isfile(joinpath(up, "channels", string(VERSION))) && read(pin, String) == text
+            # another version under the pinned name, as a binary replaced in place: refused by the job and by prepare
+            channel(string(VERSION), "new"); write(joinpath(up, "db", string(VERSION)), "new")
+            p = run(pipeline(ignorestatus(addenv(`bash $batch`, "SIMLAUNCH_JOB_ID" => "Lother")); stdout = log, stderr = log))
+            @test p.exitcode == 3 && occursin("but $pin is Julia 99.1.0.", String(take!(log)))
+            @test_throws Exception quietly(() -> prepare("toy"; site = "juliaup", specs = [f], io = devnull))
+            @test occursin("this study is pinned to Julia $VERSION, which $pin no longer runs", read(joinpath(out, "prepare.log"), String))
+            channel(string(VERSION), "now"); write(joinpath(up, "db", string(VERSION)), "now")
+            # a build that juliaup has under no version, such as a nightly, cannot be pinned
+            bad = spec("name = \"dev\"\njulia = \"dev\"\n" * runs)
+            @test_throws Exception quietly(() -> prepare("toy"; site = "juliaup", specs = [bad], io = devnull))
+            @test occursin("cannot pin Julia 99.1.0 (/new): juliaup has no channel \"99.1.0\"", read(joinpath(out, "prepare.log"), String))
+            @test !ispath(joinpath(code, "julia", "julia-dev")) && !ispath(joinpath(code, "envs"))
+        end
+
+        @testset "a run changes its Julia" begin
+            # the version is checked before every run, not only when the job starts: the first run replaces it
+            fixed = joinpath(root, "fixed", "julia")
+            mkpath(dirname(fixed))
+            write(fixed, "#!/bin/bash\nexec $(SimLaunch.shpath(joinpath(Sys.BINDIR, "julia"))) \"\$@\"\n"); chmod(fixed, 0o755)
+            write(joinpath(sites, "fixed.toml"), replace(read(joinpath(sites, "juliaup.toml"), String),
+                                                         "\"juliaup\"" => "\"fixed\"", "upsite" => "fixedsite",
+                                                         joinpath(root, "juliaup", "julia-link") => fixed))
+            site = load_site("fixed")
+            swap = joinpath(root, "swap.jl")
+            write(swap, "write($(repr(fixed)), \"#!/bin/bash\\necho julia version 99.1.0\\n\")\n")
+            f = spec("""
+                     name = "swap"
+                     mode = "sequential"
+                     threads = 1
+                     [[run]]
+                     label = "a"
+                     cmd = "-e 'include(ENV[\\"SWAP\\"])'"
+                     vars = { SWAP = "$swap" }
+                     [[run]]
+                     label = "b"
+                     cmd = "examples/hello.jl n=3"
+                     """)
+            redirect_stdout(() -> prepare("toy"; site = "fixed", specs = [f], io = devnull), devnull)
+            @test !occursin("juliaup", read(joinpath(study_code(site, "toy"), "julia", "default"), String))
+            jobid = submit("toy", f; site = "fixed", io = devnull)
+            a, b = wait_for(study_scratch(site, "toy"), ["swap-a", "swap-b"])
+            @test a["status"] == "finished" && b["status"] == "failed"
+            @test occursin("is Julia 99.1.0", read(joinpath(study_scratch(site, "toy"), "swap-b", "001-$jobid", "output.log"), String))
+            foreach(name -> rm(joinpath(sites, name)), ("juliaup.toml", "fixed.toml"))     # `list` below asks every site
         end
 
         @testset "a failing run and a stopped job" begin
@@ -1035,6 +1156,7 @@ end
             @test isfile(joinpath(code, "jobs", replace(kept, ".toml" => ".jl")))
             # every job directory says where it ran
             record = TOML.parsefile(joinpath(scratch, "tab-n2", "001-$jobid", "simlaunch-job.toml"))
+            @test record["julia"] == string(VERSION)
             @test record["job_id"] == jobid && record["run"] == "tab-n2" && !isempty(record["cpu"]) && !isempty(record["host"])
             log = read(joinpath(scratch, "logs", "tab-$jobid.out"), String)
             @test occursin("jobs $jobid\nno note\nn,answer\n2,5\nn,answer\n4,9\n", log)
@@ -1339,7 +1461,7 @@ end
             @test [r.domains for r in jd.runs] == [1, 1, 0] && jd.runs[3].threads == 64
             @test_throws "`domains_per_rank` is for a run with `placement" job(replace(nested, "vars = { TOYVAR = \"x\" }" => "placement = \"\"\ndomains_per_rank = 1"), "kepler")
             # a prefix is words, each quoted: as a string split as a shell would, or as a list
-            @test occursin(" numa perf stat -e cache-misses \"\$JULIA\" ", SimLaunch.run_command(j, j.runs[2]))
+            @test occursin(" numa perf stat -e cache-misses \"\$CODE\"/julia/default ", SimLaunch.run_command(j, j.runs[2]))
             jp = job(replace(nested, "prefix = \"perf stat -e cache-misses\"" => "prefix = \"env 'A=b c' X=\$HOME\""), "kepler")
             @test jp.runs[2].prefix == ["env", "A=b c", "X=\$HOME"]
             @test occursin(" env 'A=b c' 'X=\$HOME' ", SimLaunch.run_command(jp, jp.runs[2]))

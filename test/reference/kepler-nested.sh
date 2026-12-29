@@ -28,7 +28,6 @@ DEPOT=/home/user/studies/toy2/depot-amd      # the study's compiled caches, for 
 POCL_CACHE=/scratch/user/studies/.pocl/amd      # PoCL's kernels for this architecture, shared by the site's studies
 SCRATCH=/scratch/user/studies/toy2
 REPORT=        # a relay site's report tree, which comes back with every pull; empty: none
-JULIA="$HOME"/.juliaup/bin/julia
 USE_SLURM=1
 TIME_LIMIT=3600        # seconds; empty: none
 NODES=2
@@ -36,6 +35,7 @@ GPUS=0
 LABELS=(base-8r new-16r serial)
 THREADS=(8 8 8)
 RANKS=(8 16 0)
+JULIAS=(default default default)        # each run's Julia in $CODE/julia, its version pinned by `prepare`
 JOBDIRS=()
 SKIP=()
 PIDS=()
@@ -56,6 +56,28 @@ run_dir() {   # RUN-INDEX: the run's directory, which holds one directory per jo
 node_list() {
     scontrol show hostnames "$SLURM_JOB_NODELIST" |
         awk -v n="$1" -v s="${2:-}" 'NR <= n { printf "%s%s%s", (NR > 1 ? "," : ""), $0, s }'
+}
+
+# pinned_version JULIA: the version that one of the study's Julias, a file in $CODE/julia, is pinned to.
+pinned_version() {
+    sed -n 's/^# version: //p' "$1" 2>/dev/null
+}
+
+# check_julia JULIA: fails, and says why, unless this Julia runs and is the version it is pinned to.
+check_julia() {
+    local want have channel
+    want=$(pinned_version "$1")
+    have=$("$1" --version 2>/dev/null | sed 's/^julia version //')
+    if [ -n "$want" ] && [ "$have" = "$want" ]; then return 0; fi
+    if [ -z "$want" ]; then
+        echo "$1 is missing: run \`simlaunch prepare\` for this study, site and spec" >&2
+        return 1
+    fi
+    channel=$(sed -n 's/^# juliaup channel: //p' "$1")
+    if [ -n "$have" ]; then have="is Julia $have"; else have="does not run"; fi
+    echo "study $STUDY is pinned to Julia $want on $SITE, but $1 $have." \
+         "Install that version again${channel:+ with \`juliaup add $channel\`} on $SITE" >&2
+    return 1
 }
 
 sw_now() {
@@ -366,6 +388,7 @@ job_record() {
     echo "job_id = \"$JOBID\""
     echo "started = $(sw_now)"
     echo "host = \"$(hostname -s)\""
+    echo "julia = \"$(pinned_version "$CODE/julia/${JULIAS[$1]}")\""
     echo "cpu = \"$(cpu_model)\"        # of this host; a job's other nodes can differ"
     if [ -n "${SLURM_JOB_NODELIST:-}" ]; then echo "nodes = \"$SLURM_JOB_NODELIST\""; fi
     if [ -n "${SLURM_JOB_PARTITION:-}" ]; then echo "partition = \"$SLURM_JOB_PARTITION\""; fi
@@ -583,31 +606,34 @@ for i in "${!LABELS[@]}"; do
     mkdir -p "${JOBDIRS[$i]}" || exit 1
 done
 
-# The environment must be precompiled for this Julia and these flags:
-# a job compiles nothing.
-"$JULIA" --startup-file=no --project="$CODE"/envs/base-test+mpi-jll "$TOOLS"/check_precompiled.jl || exit 3
+# Julia must be the version that the study is pinned to, and the environment
+# precompiled for it and these flags: a job compiles nothing.
+check_julia "$CODE"/julia/default && "$CODE"/julia/default --startup-file=no --project="$CODE"/envs/base-test+mpi-jll "$TOOLS"/check_precompiled.jl || exit 3
 (
     set +u; module load nvhpc-hpcx-cuda12/24.9; set -u
     export OMP_NUM_THREADS=1
-    "$JULIA" --startup-file=no --project="$CODE"/envs/default-test+mpi-mpiabi "$TOOLS"/check_precompiled.jl
+    check_julia "$CODE"/julia/default && "$CODE"/julia/default --startup-file=no --project="$CODE"/envs/default-test+mpi-mpiabi "$TOOLS"/check_precompiled.jl
 ) || exit 3
-"$JULIA" --startup-file=no --project="$CODE"/envs/default-test+mpi-jll "$TOOLS"/check_precompiled.jl || exit 3
+check_julia "$CODE"/julia/default && "$CODE"/julia/default --startup-file=no --project="$CODE"/envs/default-test+mpi-jll "$TOOLS"/check_precompiled.jl || exit 3
 
 # The runs. Each starts in its own job directory, with its output in output.log.
 run_0() {   # base-8r
     export MPIR_CVAR_CH4_SHM_POSIX_RELEASE_GATHER_ENABLE=0
     export OMP_NUM_THREADS=1
-    exec env -u SLURM_CPUS_PER_TASK srun --mpi=pmi2 --kill-on-bad-exit=1 --nodes=1 --ntasks=8 --cpus-per-task=8 --cpu-bind=none bash -c 'l=${SLURM_LOCALID:-0}; n=; read -r _ n _ < <(numactl -H 2>/dev/null); if [ "${n:-0}" -lt 8 ] || [ $(( n % 8 )) != 0 ]; then echo "placement: $(hostname -s) has ${n:-no} NUMA domains, which 8 ranks cannot share evenly" >&2; exit 1; fi; w=$(( n / 8 )); d=$(( l * w )); if [ $w -gt 1 ]; then d=$d-$(( d + w - 1 )); fi; exec numactl --cpunodebind=$d --membind=$d "$@"' numa "$JULIA" -t 8 --project="$CODE"/envs/base-test+mpi-jll "$PROJECT"/examples/hello.jl n=1
+    check_julia "$CODE"/julia/default || exit 1
+    exec env -u SLURM_CPUS_PER_TASK srun --mpi=pmi2 --kill-on-bad-exit=1 --nodes=1 --ntasks=8 --cpus-per-task=8 --cpu-bind=none bash -c 'l=${SLURM_LOCALID:-0}; n=; read -r _ n _ < <(numactl -H 2>/dev/null); if [ "${n:-0}" -lt 8 ] || [ $(( n % 8 )) != 0 ]; then echo "placement: $(hostname -s) has ${n:-no} NUMA domains, which 8 ranks cannot share evenly" >&2; exit 1; fi; w=$(( n / 8 )); d=$(( l * w )); if [ $w -gt 1 ]; then d=$d-$(( d + w - 1 )); fi; exec numactl --cpunodebind=$d --membind=$d "$@"' numa "$CODE"/julia/default -t 8 --project="$CODE"/envs/base-test+mpi-jll "$PROJECT"/examples/hello.jl n=1
 }
 run_1() {   # new-16r
     set +u; module load nvhpc-hpcx-cuda12/24.9; set -u
     export OMP_NUM_THREADS=1
-    exec "$JULIA" --startup-file=no --project="$CODE"/envs/default-test+mpi-mpiabi "$TOOLS"/mpiexec.jl --bind-to none --host "$(node_list 2 :8)" -n 16 bash -c 'l=${OMPI_COMM_WORLD_LOCAL_RANK:-${MPI_LOCALRANKID:-0}}; n=; read -r _ n _ < <(numactl -H 2>/dev/null); if [ "${n:-0}" -lt 8 ] || [ $(( n % 8 )) != 0 ]; then echo "placement: $(hostname -s) has ${n:-no} NUMA domains, which 8 ranks cannot share evenly" >&2; exit 1; fi; w=$(( n / 8 )); d=$(( l * w )); if [ $w -gt 1 ]; then d=$d-$(( d + w - 1 )); fi; exec numactl --cpunodebind=$d --membind=$d "$@"' numa perf stat -e cache-misses "$JULIA" -t 8 --project="$CODE"/envs/default-test+mpi-mpiabi "$PROJECT"/examples/hello.jl n=1
+    check_julia "$CODE"/julia/default || exit 1
+    exec "$CODE"/julia/default --startup-file=no --project="$CODE"/envs/default-test+mpi-mpiabi "$TOOLS"/mpiexec.jl --bind-to none --host "$(node_list 2 :8)" -n 16 bash -c 'l=${OMPI_COMM_WORLD_LOCAL_RANK:-${MPI_LOCALRANKID:-0}}; n=; read -r _ n _ < <(numactl -H 2>/dev/null); if [ "${n:-0}" -lt 8 ] || [ $(( n % 8 )) != 0 ]; then echo "placement: $(hostname -s) has ${n:-no} NUMA domains, which 8 ranks cannot share evenly" >&2; exit 1; fi; w=$(( n / 8 )); d=$(( l * w )); if [ $w -gt 1 ]; then d=$d-$(( d + w - 1 )); fi; exec numactl --cpunodebind=$d --membind=$d "$@"' numa perf stat -e cache-misses "$CODE"/julia/default -t 8 --project="$CODE"/envs/default-test+mpi-mpiabi "$PROJECT"/examples/hello.jl n=1
 }
 run_2() {   # serial
     export MPIR_CVAR_CH4_SHM_POSIX_RELEASE_GATHER_ENABLE=0
     export OMP_NUM_THREADS=1
-    exec env TOYVAR=x bash -c 'l=0; n=; read -r _ n _ < <(numactl -H 2>/dev/null); if [ "${n:-0}" -lt 1 ] || [ $(( n % 1 )) != 0 ]; then echo "placement: $(hostname -s) has ${n:-no} NUMA domains, which 1 rank cannot share evenly" >&2; exit 1; fi; w=1; d=$(( l * w )); if [ $w -gt 1 ]; then d=$d-$(( d + w - 1 )); fi; exec numactl --cpunodebind=$d --membind=$d "$@"' numa "$JULIA" -t 8 --project="$CODE"/envs/default-test+mpi-jll "$PROJECT"/examples/hello.jl n=1
+    check_julia "$CODE"/julia/default || exit 1
+    exec env TOYVAR=x bash -c 'l=0; n=; read -r _ n _ < <(numactl -H 2>/dev/null); if [ "${n:-0}" -lt 1 ] || [ $(( n % 1 )) != 0 ]; then echo "placement: $(hostname -s) has ${n:-no} NUMA domains, which 1 rank cannot share evenly" >&2; exit 1; fi; w=1; d=$(( l * w )); if [ $w -gt 1 ]; then d=$d-$(( d + w - 1 )); fi; exec numactl --cpunodebind=$d --membind=$d "$@"' numa "$CODE"/julia/default -t 8 --project="$CODE"/envs/default-test+mpi-jll "$PROJECT"/examples/hello.jl n=1
 }
 
 # One run after another.
