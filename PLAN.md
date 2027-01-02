@@ -613,6 +613,27 @@ immutable as its sources, and `delete` removes them with the study. The cost
 is disk space in the code root: each study compiles its dependencies again
 (XCTS-harmonic on Trillium: 104 MB, half a minute).
 
+Pkg cleans a depot by itself about once a week (`Pkg.gc`), and the links make
+that dangerous in both directions:
+
+- *The site's depot*, cleaned by any Julia that uses it, loses every package
+  and artifact that no environment in the depot's own record
+  (`logs/manifest_usage.toml`, `logs/artifact_usage.toml`) needs; in Julia
+  1.13 at once, without the week's delay of older ones. A study's environments were recorded in
+  the study's depot alone. On Symmetry on 2027-01-02 a run of TreeGRRMHD that was
+  pre-empted found four of its packages gone when it started again. `prepare`
+  therefore records each environment in the site's depot too
+  (`templates/keep_packages.jl`, run with that depot first, the one place where
+  SimLaunch does). When a study is deleted its manifest is gone, and the next
+  cleanup may take what only it used.
+- *The study's depot*, cleaned by a Julia of the study's, would delete through
+  the links every package that the study does not use, the user's own among
+  them. Every script sets `JULIA_PKG_GC_AUTO=false`.
+
+`prepare` also installs again what such a cleanup has deleted, also in an
+environment that is otherwise left as it is. A study prepared before this is
+recorded at its next `prepare`.
+
 **PoCL's kernel cache.** KernelAbstractions 0.10 (TreeAMR 0.4) runs its CPU
 kernels through PoCL, which compiles each kernel when it is first launched
 and caches it on disk, by default in `~/.cache/pocl`. On Trillium the home is

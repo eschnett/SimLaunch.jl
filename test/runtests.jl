@@ -1248,6 +1248,9 @@ end
             # the caches are the study's own; the packages are the site's
             @test "Toy" in readdir(joinpath(ccode, "depot-gpu", "compiled", "v$(VERSION.major).$(VERSION.minor)"))
             @test islink(joinpath(ccode, "depot-gpu", "packages"))
+            # and the site's depot has the environment in its record, so that its cleanup keeps them
+            recorded = keys(TOML.parsefile(joinpath(root, "depot", "logs", "manifest_usage.toml")))
+            @test realpath(joinpath(ccode, "envs", "default-dates", "Manifest.toml")) in recorded   # Pkg resolves links
             # one depot per architecture: the login node's holds nothing of the project, the CPU nodes' is not made yet
             @test !ispath(joinpath(ccode, "depot-login", "compiled", "v$(VERSION.major).$(VERSION.minor)", "Toy"))
             @test !ispath(joinpath(ccode, "depot-cpu")) && !ispath(joinpath(ccode, "depot"))
@@ -1573,6 +1576,49 @@ end
                                                                  r"Bounded = .*\n" => ""))
             r = make_env("other")
             @test !r.ok && occursin("Dates has the bound \"1\"", r.err) && occursin("only one", r.err)
+        end
+
+        @testset "the site's own cleanup keeps what a study links to" begin
+            # `Pkg.gc` in the site's depot deletes what no environment in its record needs, and a
+            # study's environment gets there by templates/keep_packages.jl alone: a running study lost
+            # its packages to one that Julia had started by itself (Symmetry, 2027-01-02).
+            d = mktempdir(root)
+            site, study, env, leaf = joinpath.(d, ("site", "study", "env", "Leaf"))
+            mkpath(joinpath(leaf, "src")); mkpath(env); mkpath(joinpath(d, "elsewhere")); mkpath(study)
+            write(joinpath(leaf, "Project.toml"), "name = \"Leaf\"\nuuid = \"55555555-5555-4555-8555-555555555555\"\nversion = \"0.1.0\"\n")
+            write(joinpath(leaf, "src", "Leaf.jl"), "module Leaf\nend\n")
+            tree = "ab"^20
+            write(joinpath(leaf, "Artifacts.toml"), "[thing]\ngit-tree-sha1 = \"$tree\"\n")
+            git(args...) = run(pipeline(`git -C $leaf -c user.name=t -c user.email=t@example.org $args`; stdout = devnull))
+            git("init", "-q"); git("add", "."); git("commit", "-qm", "Leaf")
+            for name in ("packages", "artifacts", "registries", "clones", "scratchspaces")
+                mkpath(joinpath(site, name))
+                symlink(joinpath(site, name), joinpath(study, name))
+            end
+            mkpath(joinpath(site, "artifacts", tree))
+            pkg(depot, project, code) = withenv("JULIA_DEPOT_PATH" => depot * ":", "JULIA_PKG_OFFLINE" => "true",
+                                                "JULIA_PKG_PRECOMPILE_AUTO" => "0", "JULIA_PKG_GC_AUTO" => "false",
+                                                "JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing) do
+                run(pipeline(`$(Base.julia_cmd()) --startup-file=no --project=$project -e $code`; stdout = devnull, stderr = devnull))
+            end
+            there() = isdir(joinpath(site, "packages", "Leaf")) && !isempty(readdir(joinpath(site, "packages", "Leaf"))),
+                      isdir(joinpath(site, "artifacts", tree))
+            cleanup() = pkg(site, joinpath(d, "elsewhere"), "using Pkg; Pkg.gc()")
+            keep = read(joinpath(pkgdir(SimLaunch), "templates", "keep_packages.jl"), String)
+            pkg(study, env, "using Pkg; Pkg.add(url = $(repr(leaf)))")
+            @test there() == (true, true)
+            manifest = read(joinpath(env, "Manifest.toml"), String)
+            pkg(site, env, keep)
+            cleanup()
+            @test there() == (true, true)
+            # without the record both go, and `prepare` puts the package back as it was
+            foreach(f -> rm(joinpath(site, "logs", f)), ("manifest_usage.toml", "artifact_usage.toml"))
+            cleanup()
+            @test there() == (false, false)
+            mkpath(joinpath(site, "artifacts", tree))      # the test has no server to download it from
+            pkg(site, env, keep)
+            cleanup()
+            @test there() == (true, true) && read(joinpath(env, "Manifest.toml"), String) == manifest
         end
 
         @testset "a chain of jobs, its disk usage, fetch and delete" begin

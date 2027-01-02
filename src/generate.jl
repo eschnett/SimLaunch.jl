@@ -346,6 +346,7 @@ function generate(job::Job; script = "", successor = true)
     println(io, "mkdir -p \"\$POCL_CACHE\"; export POCL_CACHE_DIR=\"\$POCL_CACHE\"   # not ~/.cache/pocl, which a job may not write")
     println(io, "export OPENBLAS_NUM_THREADS=$(job.blas_threads)")
     println(io, "export JULIA_PKG_PRECOMPILE_AUTO=0")
+    println(io, "export JULIA_PKG_GC_AUTO=false     # a cleanup of this depot would delete the site's packages, through the links")
     for (k, v) in sort!(collect(site.env))
         println(io, "export $k=$(q(v))")
     end
