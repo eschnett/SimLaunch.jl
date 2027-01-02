@@ -1603,7 +1603,7 @@ end
             end
             there() = isdir(joinpath(site, "packages", "Leaf")) && !isempty(readdir(joinpath(site, "packages", "Leaf"))),
                       isdir(joinpath(site, "artifacts", tree))
-            cleanup() = pkg(site, joinpath(d, "elsewhere"), "using Pkg; Pkg.gc()")
+            cleanup() = pkg(site, joinpath(d, "elsewhere"), "using Pkg, Dates; Pkg.gc(; collect_delay = Day(0))")   # until 1.12 it waits a week
             keep = read(joinpath(pkgdir(SimLaunch), "templates", "keep_packages.jl"), String)
             pkg(study, env, "using Pkg; Pkg.add(url = $(repr(leaf)))")
             @test there() == (true, true)
