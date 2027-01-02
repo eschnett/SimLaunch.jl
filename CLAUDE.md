@@ -82,7 +82,9 @@ user's profile directory (`~/.config/simlaunch/sites`); the tests use both.
 - A study's compiled caches are its own, one depot per architecture of the
   site's profile (`[arch]`): jobs and `prepare` run with
   `JULIA_DEPOT_PATH="<study>/depot-<architecture>:"`, never with `~/.julia`
-  or another architecture's depot (PLAN.md, "Site profiles" and "Prepare").
+  or another architecture's depot (PLAN.md, "Site profiles" and "Prepare"). The
+  one exception is `templates/keep_packages.jl`, which records a study's
+  environments in the site's depot, so that Pkg's cleanup there spares them.
   A target in `[arch]` does not start with `generic`.
 - A study's Julia is pinned by its first `prepare` on a site: anything that
   starts Julia there goes through `julia_text`, the launcher in the study's

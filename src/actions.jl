@@ -88,6 +88,7 @@ function prepare_preamble(io::IO, site::Site, study, arch)
 
           unset JULIA_LOAD_PATH JULIA_PROJECT JULIA_CPU_TARGET   # a combination sets its own target
           export JULIA_PKG_PRECOMPILE_AUTO=0
+          export JULIA_PKG_GC_AUTO=false     # a cleanup of this depot would delete the site's packages, through the links
           """)
     site.precompile_tasks === nothing || println(io, "export JULIA_NUM_PRECOMPILE_TASKS=$(site.precompile_tasks)")
     for m in site.modules
@@ -143,6 +144,23 @@ function pin_julias(io::IO, site::Site, needed)
 end
 
 """
+Bash text that records an environment in the site's own depot, so that
+Pkg's cleanup there keeps what the study links to (PLAN.md, "The study's
+depot"). The script goes in as text, not from the study's `tools/`: a study
+made before it has none. A failure leaves the study runnable, so it warns.
+"""
+function keep_packages(io::IO, site::Site, c::Combo)
+    script = read(joinpath(PKGROOT, "templates", "keep_packages.jl"), String)
+    println(io, "(")                                   # a recipe's modules and variables stay in here
+    recipe_setup(io, site, c.mpi)
+    println(io, "JULIA_DEPOT_PATH=\"\$SITE_DEPOT:\" $(julia_text(site, c.mpi, c.julia)) --startup-file=no ",
+            "--project=\"\$CODE\"/$(q(c.envdir)) -e $(q(script))")
+    println(io, ") || echo ", q("warning: environment $(c.envdir) is not recorded in the site's depot, whose cleanup " *
+                                "can delete its packages; `prepare` installs them again"))
+    return
+end
+
+"""
 The bash script that makes a study runnable on a site, run on its login
 node: it instantiates every environment and, on a site whose login node is
 the compute nodes' CPU, precompiles too.
@@ -174,6 +192,7 @@ function prepare_script(site::Site, study, needed)
         if c.envdir == variant_project(c.project, c.variant)
             println(io, "echo ", q("=== instantiate $(c.envdir) ==="))
             println(io, "$julia --startup-file=no --project=\"\$CODE\"/$(q(c.envdir)) -e 'using Pkg; Pkg.instantiate()'")
+            keep_packages(io, site, c)
             continue
         end
         packages = unique!(String[p for k in kinds for p in ENV_KINDS[k].packages])
@@ -209,6 +228,7 @@ function prepare_script(site::Site, study, needed)
         end
         println(io, ")")
         done && println(io, "fi")
+        keep_packages(io, site, c)
     end
     for c in needed
         precompile_where(site, c.arch) == "login" && precompile_block(io, site, c; instantiate = false)

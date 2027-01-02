@@ -589,6 +589,7 @@ export JULIA_DEPOT_PATH="$DEPOT:"         # the study's depot, then Julia's own;
 mkdir -p "$POCL_CACHE"; export POCL_CACHE_DIR="$POCL_CACHE"   # not ~/.cache/pocl, which a job may not write
 export OPENBLAS_NUM_THREADS=1
 export JULIA_PKG_PRECOMPILE_AUTO=0
+export JULIA_PKG_GC_AUTO=false     # a cleanup of this depot would delete the site's packages, through the links
 
 echo "SimLaunch job $JOBID: study $STUDY, spec $SPEC, site $SITE, host $(hostname -s), $(date)"
 lscpu 2>/dev/null | grep -m1 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || true
